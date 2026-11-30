@@ -331,6 +331,12 @@ export function installNaturalFieldShortcut(
   let compositionOpen = false;
   /** Control arrived on keyup before the syllable was committed, and keydown did not arm. */
   let pendingTarget: EventTarget | null = null;
+  /**
+   * The IME echo for this gesture was already swallowed. compositionend and the
+   * fallback timer must not open a second window, or the reader's next Enter
+   * loses its newline or send.
+   */
+  let echoConsumed = false;
   let pendingTimer = 0;
   const now = (): number => doc.defaultView?.performance.now() ?? Date.now();
   const HOLD_MS = 400;
@@ -413,6 +419,7 @@ export function installNaturalFieldShortcut(
   };
 
   const holdFollowUp = (): void => {
+    if (echoConsumed) return;
     swallowUntil = now() + HOLD_MS;
   };
 
@@ -477,8 +484,10 @@ export function installNaturalFieldShortcut(
     releaseStaleControl(event);
 
     const composingEnter = composingKey(event) && isEnterKey(event);
-    if (composingEnter) compositionOpen = true;
-    else if (!(compositionOpen && isFollowUpEnter(event))) {
+    if (composingEnter) {
+      compositionOpen = true;
+      echoConsumed = false;
+    } else if (!(compositionOpen && isFollowUpEnter(event))) {
       // A different key means this Enter is no longer waiting on the syllable.
       compositionOpen = false;
       clearPending();
@@ -493,6 +502,8 @@ export function installNaturalFieldShortcut(
       isFollowUpEnter(event) &&
       (armed || pendingTarget !== null || (swallowUntil > 0 && now() <= swallowUntil))
     ) {
+      echoConsumed = true;
+      swallowUntil = 0;
       event.preventDefault();
       event.stopPropagation();
       return;
