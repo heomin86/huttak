@@ -399,6 +399,85 @@ describe('Control+Enter on a web page', () => {
     }
   });
 
+  it('does not let a Control echo send the draft before the syllable is committed', () => {
+    document.body.innerHTML = '<textarea></textarea>';
+    const box = document.querySelector('textarea')!;
+    box.value = '안녕하세';
+    const calls: string[] = [];
+    const stop = installNaturalFieldShortcut(document, {
+      labels,
+      rewrite: (text) => {
+        calls.push(text);
+        return Promise.resolve('Hello');
+      },
+    });
+    box.addEventListener('keydown', (event) => {
+      if (event.defaultPrevented || event.isComposing) return;
+      if (event.ctrlKey && (event.key === 'Enter' || event.keyCode === 13)) box.value = 'sent';
+    });
+    try {
+      press(box, { key: 'Control', code: 'ControlLeft', ctrlKey: true });
+      press(box, { key: 'Enter', code: 'Enter', keyCode: 229, isComposing: true });
+      box.dispatchEvent(
+        new KeyboardEvent('keyup', {
+          bubbles: true,
+          key: 'Enter',
+          code: 'Enter',
+          ctrlKey: true,
+        }),
+      );
+      const echo = press(box, { key: 'Enter', code: 'Enter', keyCode: 13, ctrlKey: true });
+      expect(echo.defaultPrevented).toBe(true);
+      expect(box.value).toBe('안녕하세');
+      expect(calls).toEqual([]);
+
+      box.value = '안녕하세요';
+      box.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '요' }));
+      expect(calls).toEqual(['안녕하세요']);
+    } finally {
+      stop();
+    }
+  });
+
+  it('does not let a plain echo insert a newline before the syllable is committed', () => {
+    document.body.innerHTML = '<textarea></textarea>';
+    const box = document.querySelector('textarea')!;
+    box.value = '안녕하세';
+    const calls: string[] = [];
+    const stop = installNaturalFieldShortcut(document, {
+      labels,
+      rewrite: (text) => {
+        calls.push(text);
+        return Promise.resolve('Hello');
+      },
+    });
+    box.addEventListener('keydown', (event) => {
+      if (event.defaultPrevented || event.isComposing) return;
+      if (event.key === 'Enter' || event.keyCode === 13) box.value += '\n';
+    });
+    try {
+      press(box, { key: 'Enter', code: 'Enter', keyCode: 229, isComposing: true });
+      box.dispatchEvent(
+        new KeyboardEvent('keyup', {
+          bubbles: true,
+          key: 'Enter',
+          code: 'Enter',
+          ctrlKey: true,
+        }),
+      );
+      const echo = press(box, { key: 'Enter', code: 'Enter', keyCode: 13 });
+      expect(echo.defaultPrevented).toBe(true);
+      expect(box.value).toBe('안녕하세');
+      expect(calls).toEqual([]);
+
+      box.value = '안녕하세요';
+      box.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '요' }));
+      expect(calls).toEqual(['안녕하세요']);
+    } finally {
+      stop();
+    }
+  });
+
   it('does not start when Control is released before the syllable is committed', () => {
     const { box, calls, stop } = composingField();
     press(box, { key: 'Enter', ctrlKey: true, isComposing: true });

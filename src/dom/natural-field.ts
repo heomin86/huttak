@@ -485,6 +485,19 @@ export function installNaturalFieldShortcut(
       pendingTarget = null;
     }
 
+    // The syllable is not committed yet. This Enter is not a new rewrite, and it must
+    // not disarm the gesture. It also must not reach the page: Control+Enter sends the
+    // Korean draft, and a plain Enter inserts a newline.
+    if (
+      compositionOpen &&
+      isFollowUpEnter(event) &&
+      (armed || pendingTarget !== null || (swallowUntil > 0 && now() <= swallowUntil))
+    ) {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
+
     if (swallowUntil > 0 && now() <= swallowUntil && isFollowUpEnter(event)) {
       // The latch must not turn the IME's plain echo into a new shortcut. Only a key
       // that itself reports Control is a later Control+Enter.
@@ -502,9 +515,6 @@ export function installNaturalFieldShortcut(
       // same way a committed Control+Enter does. The IME's echo is the Enter that no
       // longer reports Control.
       if (shortcut) {
-        // Control on the echo before compositionend is still this gesture. Treating
-        // it as a new shortcut disarms the commit, and the syllable never rewrites.
-        if (compositionOpen) return;
         swallowUntil = 0;
         if (started && readNaturalFieldDraft(doc, event.target)) {
           event.preventDefault();
@@ -573,6 +583,8 @@ export function installNaturalFieldShortcut(
         return;
       }
       if (!armed) pendingTarget = event.target;
+      // The echo can arrive before compositionend and before this keydown ever armed.
+      holdFollowUp();
       schedulePendingStart();
       return;
     }
