@@ -319,8 +319,33 @@ export function installNaturalFieldShortcut(
    * already down, so the shortcut never arms and compositionend has nothing to finish.
    */
   let controlDown = false;
+  /**
+   * The composing Enter keydown has been seen and compositionend has not. Chrome on a
+   * Mac often delivers that Enter's keyup, with Control, before compositionend. The
+   * syllable is not in the field yet. Starting on that keyup either rewrites the older
+   * Korean and then ignores the commit, or the read fails and the arm is dropped, so
+   * the commit has nothing left to finish. Which of the two orders Chrome picks varies
+   * from one key to the next, which is why the same field sometimes rewrites and
+   * sometimes stays Korean.
+   */
+  let compositionOpen = false;
+  /** Control arrived on keyup before the syllable was committed, and keydown did not arm. */
+  let pendingTarget: EventTarget | null = null;
+  /**
+   * The IME echo for this gesture was already swallowed. compositionend and the
+   * fallback timer must not open a second window, or the reader's next Enter
+   * loses its newline or send.
+   */
+  let echoConsumed = false;
+  let pendingTimer = 0;
   const now = (): number => doc.defaultView?.performance.now() ?? Date.now();
   const HOLD_MS = 400;
+  /**
+   * Gives compositionend, which Chrome sometimes queues as the next task, time to
+   * read the field first. Zero would run in the same turn as keyup and snapshot the
+   * syllable before it lands.
+   */
+  const COMMIT_FALLBACK_MS = 50;
 
   const isControlKey = (event: KeyboardEvent): boolean =>
     event.key === 'Control' || event.code === 'ControlLeft' || event.code === 'ControlRight';
@@ -352,25 +377,58 @@ export function installNaturalFieldShortcut(
     isComposing: event.isComposing,
   });
 
+  const isEnterKey = (event: KeyboardEvent): boolean =>
+    event.key === 'Enter' ||
+    event.code === 'Enter' ||
+    event.code === 'NumpadEnter' ||
+    event.keyCode === 13;
+
   const isFollowUpEnter = (event: KeyboardEvent): boolean => {
     if (event.isComposing === true || event.altKey === true || event.shiftKey === true)
       return false;
     if (event.metaKey === true) return false;
-    return (
-      event.key === 'Enter' ||
-      event.code === 'Enter' ||
-      event.code === 'NumpadEnter' ||
-      event.keyCode === 13
-    );
+    return isEnterKey(event);
+  };
+
+  const clearPending = (): void => {
+    if (pendingTimer !== 0) doc.defaultView?.clearTimeout(pendingTimer);
+    pendingTimer = 0;
+  };
+
+  /**
+   * IMEs that commit the syllable without compositionend still rewrite. compositionend
+   * cancels this timer when it runs first, which is the usual Mac order.
+   */
+  const schedulePendingStart = (): void => {
+    if (pendingTimer !== 0) return;
+    const view = doc.defaultView;
+    if (!view) return;
+    pendingTimer = view.setTimeout(() => {
+      pendingTimer = 0;
+      if (started) return;
+      const target = armed ? armedTarget : pendingTarget;
+      if (!armed && pendingTarget === null) return;
+      if (!start(target)) return;
+      compositionOpen = false;
+      pendingTarget = null;
+      noteStarted();
+      armed = false;
+      armedTarget = null;
+      holdFollowUp();
+    }, COMMIT_FALLBACK_MS);
   };
 
   const holdFollowUp = (): void => {
+    if (echoConsumed) return;
     swallowUntil = now() + HOLD_MS;
   };
 
   const noteStarted = (): void => {
     started = true;
     startedUntil = now() + HOLD_MS;
+    compositionOpen = false;
+    pendingTarget = null;
+    clearPending();
   };
 
   const clearStarted = (): void => {
@@ -425,6 +483,32 @@ export function installNaturalFieldShortcut(
     expireHold();
     releaseStaleControl(event);
 
+    const composingEnter = composingKey(event) && isEnterKey(event);
+    if (composingEnter) {
+      compositionOpen = true;
+      echoConsumed = false;
+    } else if (!(compositionOpen && isFollowUpEnter(event))) {
+      // A different key means this Enter is no longer waiting on the syllable.
+      compositionOpen = false;
+      clearPending();
+      pendingTarget = null;
+    }
+
+    // The syllable is not committed yet. This Enter is not a new rewrite, and it must
+    // not disarm the gesture. It also must not reach the page: Control+Enter sends the
+    // Korean draft, and a plain Enter inserts a newline.
+    if (
+      compositionOpen &&
+      isFollowUpEnter(event) &&
+      (armed || pendingTarget !== null || (swallowUntil > 0 && now() <= swallowUntil))
+    ) {
+      echoConsumed = true;
+      swallowUntil = 0;
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
+
     if (swallowUntil > 0 && now() <= swallowUntil && isFollowUpEnter(event)) {
       // The latch must not turn the IME's plain echo into a new shortcut. Only a key
       // that itself reports Control is a later Control+Enter.
@@ -453,7 +537,10 @@ export function installNaturalFieldShortcut(
         armedTarget = null;
       } else {
         swallowUntil = 0;
-        if (!started && armed && start(event.target ?? armedTarget)) {
+        // The field can still hold the previous syllable. Starting here snapshots
+        // that Korean, and compositionend is ignored because the rewrite already
+        // started. The committed syllable then fails the snapshot check.
+        if (!compositionOpen && !started && armed && start(event.target ?? armedTarget)) {
           noteStarted();
           armed = false;
           armedTarget = null;
@@ -485,6 +572,33 @@ export function installNaturalFieldShortcut(
     releaseStaleControl(event);
     expireHold();
     if (started) return;
+    if (compositionOpen && !isEnterKey(event)) {
+      compositionOpen = false;
+      clearPending();
+      pendingTarget = null;
+    }
+    if (compositionOpen && event.isComposing !== true && isEnterKey(event)) {
+      if (event.altKey === true || event.shiftKey === true || event.metaKey === true) {
+        compositionOpen = false;
+        clearPending();
+        pendingTarget = null;
+        return;
+      }
+      // releaseStaleControl already dropped a latch this keyup does not confirm.
+      if (!eventReportsControl(event) && !controlDown) {
+        armed = false;
+        armedTarget = null;
+        pendingTarget = null;
+        compositionOpen = false;
+        clearPending();
+        return;
+      }
+      if (!armed) pendingTarget = event.target;
+      // The echo can arrive before compositionend and before this keydown ever armed.
+      holdFollowUp();
+      schedulePendingStart();
+      return;
+    }
     if (armed) {
       if (settle(keyOf('keyup', event), event.target)) holdFollowUp();
       return;
@@ -501,13 +615,21 @@ export function installNaturalFieldShortcut(
   };
 
   const onCompositionEnd = (): void => {
-    if (started || !armed) return;
+    compositionOpen = false;
+    clearPending();
+    if (started) return;
+    const target = armed ? armedTarget : pendingTarget;
+    if (!armed && pendingTarget === null) return;
     // Don't go through the reducer here. A failed read must leave the gesture armed so
-    // the echo Enter or keyup can start once the syllable is actually in the field.
-    if (!start(armedTarget)) return;
+    // the echo Enter or the fallback timer can start once the syllable is in the field.
+    if (!start(target)) {
+      schedulePendingStart();
+      return;
+    }
     noteStarted();
     armed = false;
     armedTarget = null;
+    pendingTarget = null;
     holdFollowUp();
   };
 
@@ -546,6 +668,7 @@ export function installNaturalFieldShortcut(
   doc.addEventListener('keyup', onKeyUp, true);
   doc.addEventListener('compositionend', onCompositionEnd, true);
   return () => {
+    clearPending();
     generation += 1;
     controller?.abort();
     doc.removeEventListener('keydown', onKeyDown, true);
