@@ -261,12 +261,142 @@ describe('Control+Enter on a web page', () => {
     stop();
   });
 
-  it('starts on keyup when the IME sends no compositionend', () => {
+  it('starts on keyup when the IME sends no compositionend', async () => {
     const { box, calls, stop } = composingField();
-    press(box, { key: 'Enter', ctrlKey: true, isComposing: true });
-    box.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, key: 'Enter', ctrlKey: true }));
-    expect(calls).toEqual(['안녕하세요']);
-    stop();
+    try {
+      press(box, { key: 'Enter', ctrlKey: true, isComposing: true });
+      box.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, key: 'Enter', ctrlKey: true }));
+      // keyup is not proof the syllable is in the field yet. compositionend usually
+      // follows it; when the IME never emits one, the rewrite starts after a short wait.
+      expect(calls).toEqual([]);
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      expect(calls).toEqual(['안녕하세요']);
+    } finally {
+      stop();
+    }
+  });
+
+  it('rewrites the syllable that lands after Enter keyup', async () => {
+    document.body.innerHTML = '<textarea></textarea>';
+    const box = document.querySelector('textarea')!;
+    box.value = '안녕하세';
+    const calls: string[] = [];
+    let finish: (value: string) => void = () => {};
+    const stop = installNaturalFieldShortcut(document, {
+      labels,
+      rewrite: (text) => {
+        calls.push(text);
+        return new Promise<string>((resolve) => {
+          finish = resolve;
+        });
+      },
+    });
+    try {
+      press(box, { key: 'Control', code: 'ControlLeft', ctrlKey: true });
+      press(box, { key: 'Enter', code: 'Enter', keyCode: 229, isComposing: true });
+      box.dispatchEvent(
+        new KeyboardEvent('keyup', {
+          bubbles: true,
+          key: 'Enter',
+          code: 'Enter',
+          ctrlKey: true,
+        }),
+      );
+      expect(calls).toEqual([]);
+
+      box.value = '안녕하세요';
+      box.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '요' }));
+      expect(calls).toEqual(['안녕하세요']);
+      const echo = press(box, { key: 'Enter', code: 'Enter', keyCode: 13 });
+      expect(echo.defaultPrevented).toBe(true);
+      expect(calls).toEqual(['안녕하세요']);
+
+      finish('Hello');
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(box.value).toBe('Hello');
+
+      const later = press(box, { key: 'Enter', code: 'Enter' });
+      expect(later.defaultPrevented).toBe(false);
+    } finally {
+      stop();
+    }
+  });
+
+  it('keeps the gesture when Control shows up on keyup before the field has Korean', () => {
+    const { box, calls, stop } = composingField();
+    try {
+      box.value = '';
+      const composing = press(box, {
+        key: 'Enter',
+        code: 'Enter',
+        keyCode: 229,
+        isComposing: true,
+      });
+      expect(composing.defaultPrevented).toBe(false);
+      box.dispatchEvent(
+        new KeyboardEvent('keyup', {
+          bubbles: true,
+          key: 'Enter',
+          code: 'Enter',
+          ctrlKey: true,
+        }),
+      );
+      expect(calls).toEqual([]);
+      box.value = '안녕하세요';
+      box.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '요' }));
+      expect(calls).toEqual(['안녕하세요']);
+    } finally {
+      stop();
+    }
+  });
+
+  it('rewrites the whole contenteditable once composition commits after keyup', () => {
+    document.body.innerHTML = '<div id="editor" contenteditable="true">안녕하세</div>';
+    const editor = document.querySelector('div')!;
+    const calls: string[] = [];
+    const stop = installNaturalFieldShortcut(document, {
+      labels,
+      rewrite: (text) => {
+        calls.push(text);
+        return Promise.resolve('Hello');
+      },
+    });
+    try {
+      editor.focus();
+      const node = editor.firstChild;
+      if (node) {
+        const range = document.createRange();
+        range.setStart(node, 3);
+        range.setEnd(node, 4);
+        const selection = document.getSelection();
+        selection?.removeAllRanges();
+        selection?.addRange(range);
+      }
+      press(editor, {
+        key: 'Enter',
+        code: 'Enter',
+        keyCode: 229,
+        isComposing: true,
+        ctrlKey: true,
+      });
+      editor.dispatchEvent(
+        new KeyboardEvent('keyup', {
+          bubbles: true,
+          key: 'Enter',
+          code: 'Enter',
+          ctrlKey: true,
+        }),
+      );
+      expect(calls).toEqual([]);
+
+      editor.textContent = '안녕하세요';
+      document.getSelection()?.removeAllRanges();
+      editor.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '요' }));
+      expect(calls).toEqual(['안녕하세요']);
+    } finally {
+      stop();
+    }
   });
 
   it('does not start when Control is released before the syllable is committed', () => {
