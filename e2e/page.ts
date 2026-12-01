@@ -40,6 +40,22 @@ export async function resetExtensionStorage(worker: Worker): Promise<void> {
   });
 }
 
+/** Loads the content script the way a page command does, without translating the page. */
+export async function injectContentScript(worker: Worker, page: Page): Promise<void> {
+  const url = page.url();
+  await worker.evaluate(async (pageUrl) => {
+    const chrome = (globalThis as unknown as { chrome: ExtensionChrome }).chrome;
+    const matched = await chrome.tabs.query({ url: pageUrl });
+    const active = await chrome.tabs.query({ active: true, currentWindow: true });
+    const tabId = matched[0]?.id ?? active[0]?.id;
+    if (tabId === undefined) throw new Error('fixture tab was not found');
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      files: ['/content-scripts/content.js'],
+    });
+  }, url);
+}
+
 export async function commandPage(
   worker: Worker,
   page: Page,
