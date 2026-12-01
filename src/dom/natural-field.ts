@@ -485,8 +485,18 @@ export function installNaturalFieldShortcut(
 
     const composingEnter = composingKey(event) && isEnterKey(event);
     if (composingEnter) {
+      // A composing Enter is a new gesture. On a Mac the keydown often omits
+      // Control, so it does not arm and the old `started` flag used to stay set.
+      // compositionend and the keyup that actually carries Control then return
+      // without rewriting, and every later chord in that hold window is dropped.
+      // An echo of a gesture already in progress is not composing anymore.
+      if (!compositionOpen) {
+        clearPending();
+        pendingTarget = null;
+      }
       compositionOpen = true;
       echoConsumed = false;
+      clearStarted();
     } else if (!(compositionOpen && isFollowUpEnter(event))) {
       // A different key means this Enter is no longer waiting on the syllable.
       compositionOpen = false;

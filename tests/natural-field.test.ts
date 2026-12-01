@@ -624,6 +624,93 @@ describe('Control+Enter on a web page', () => {
     stop();
   });
 
+  it('keeps rewriting when Control arrives only on keyup', async () => {
+    document.body.innerHTML = '<textarea id="a"></textarea><textarea id="b"></textarea>';
+    const box = document.querySelector('#a') as HTMLTextAreaElement;
+    const other = document.querySelector('#b') as HTMLTextAreaElement;
+    const calls: string[] = [];
+    const stop = installNaturalFieldShortcut(document, {
+      labels,
+      rewrite: (text) => {
+        calls.push(text);
+        return Promise.resolve('Hello');
+      },
+    });
+    box.addEventListener('keydown', (event) => {
+      if (event.defaultPrevented || event.isComposing) return;
+      if (event.key === 'Enter' || event.keyCode === 13) box.value += '\n';
+    });
+    const phrases = ['안녕하세요', '감사합니다', '오늘 늦어요', '확인 부탁드립니다'];
+    try {
+      for (const phrase of phrases) {
+        box.value = phrase;
+        // The Hangul IME often omits Control on the composing keydown. The keyup
+        // is the event that still has it. `started` from the previous rewrite
+        // must not eat that keyup.
+        press(box, { key: 'Enter', code: 'Enter', keyCode: 229, isComposing: true });
+        box.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '요' }));
+        box.dispatchEvent(
+          new KeyboardEvent('keyup', { bubbles: true, key: 'Enter', code: 'Enter', ctrlKey: true }),
+        );
+        const echo = press(box, { key: 'Enter', code: 'Enter', keyCode: 13 });
+        expect(echo.defaultPrevented).toBe(true);
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(box.value).toBe('Hello');
+      }
+      expect(calls).toEqual(phrases);
+
+      other.value = '반갑습니다';
+      other.focus();
+      press(other, { key: 'Enter', code: 'Enter', keyCode: 229, isComposing: true });
+      other.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '다' }));
+      other.dispatchEvent(
+        new KeyboardEvent('keyup', { bubbles: true, key: 'Enter', code: 'Enter', ctrlKey: true }),
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(calls).toEqual([...phrases, '반갑습니다']);
+      expect(other.value).toBe('Hello');
+
+      box.value = 'See you';
+      const english = press(box, { key: 'Enter', ctrlKey: true });
+      const command = press(box, { key: 'Enter', metaKey: true });
+      expect(english.defaultPrevented).toBe(false);
+      expect(command.defaultPrevented).toBe(false);
+      expect(calls).toEqual([...phrases, '반갑습니다']);
+    } finally {
+      stop();
+    }
+  });
+
+  it('keeps rewriting when keyup precedes compositionend on later chords', async () => {
+    const { box, calls, stop } = composingField();
+    const phrases = ['안녕하세요', '감사합니다', '오늘 늦어요'];
+    box.addEventListener('keydown', (event) => {
+      if (event.defaultPrevented || event.isComposing) return;
+      if (event.key === 'Enter' || event.keyCode === 13) box.value += '\n';
+    });
+    try {
+      for (const phrase of phrases) {
+        box.value = phrase.slice(0, -1);
+        press(box, { key: 'Enter', code: 'Enter', keyCode: 229, isComposing: true });
+        box.dispatchEvent(
+          new KeyboardEvent('keyup', { bubbles: true, key: 'Enter', code: 'Enter', ctrlKey: true }),
+        );
+        box.value = phrase;
+        box.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '요' }));
+        const echo = press(box, { key: 'Enter', code: 'Enter', keyCode: 13 });
+        expect(echo.defaultPrevented).toBe(true);
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(box.value).toBe('Hello');
+      }
+      expect(calls).toEqual(phrases);
+    } finally {
+      stop();
+    }
+  });
+
   it('rewrites again after the IME echo of the first composing Control+Enter', () => {
     const { box, calls, stop } = composingField();
     press(box, { key: 'Control', code: 'ControlLeft', ctrlKey: true });
