@@ -711,6 +711,75 @@ describe('Control+Enter on a web page', () => {
     }
   });
 
+  it('keeps rewriting when Control is only on a composing keyup', async () => {
+    document.body.innerHTML = '<textarea id="a"></textarea><textarea id="b"></textarea>';
+    const box = document.querySelector('#a') as HTMLTextAreaElement;
+    const other = document.querySelector('#b') as HTMLTextAreaElement;
+    const calls: string[] = [];
+    const stop = installNaturalFieldShortcut(document, {
+      labels,
+      rewrite: (text) => {
+        calls.push(text);
+        return new Promise((resolve) => {
+          setTimeout(() => resolve(`EN:${text}`), 15);
+        });
+      },
+    });
+    const watch = (field: HTMLTextAreaElement): void => {
+      field.addEventListener('keydown', (event) => {
+        if (event.defaultPrevented || event.isComposing) return;
+        if (event.key === 'Enter' || event.keyCode === 13) field.value += '\n';
+      });
+    };
+    watch(box);
+    watch(other);
+    const phrases = [
+      '안녕하세요',
+      '감사합니다',
+      '오늘 늦어요',
+      '확인 부탁드립니다',
+      '회의가 길었어요',
+      '다시 보내 주세요',
+      '점심 먹었어요',
+      '내일 봐요',
+    ];
+    const macKeyup = async (field: HTMLTextAreaElement, phrase: string): Promise<void> => {
+      field.value = phrase.slice(0, -1);
+      field.focus();
+      press(field, { key: 'Process', code: 'Enter', keyCode: 229, isComposing: true });
+      field.dispatchEvent(
+        new KeyboardEvent('keyup', {
+          bubbles: true,
+          key: 'Enter',
+          code: 'Enter',
+          keyCode: 13,
+          ctrlKey: true,
+          isComposing: true,
+        }),
+      );
+      const echo = press(field, { key: 'Enter', code: 'Enter', keyCode: 13 });
+      expect(echo.defaultPrevented).toBe(true);
+      expect(field.value).toBe(phrase.slice(0, -1));
+      field.value = phrase;
+      field.dispatchEvent(
+        new CompositionEvent('compositionend', { bubbles: true, data: phrase.slice(-1) }),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      expect(field.value).toBe(`EN:${phrase}`);
+      const next = press(field, { key: 'Enter', code: 'Enter', keyCode: 13 });
+      expect(next.defaultPrevented).toBe(false);
+      expect(field.value).toBe(`EN:${phrase}\n`);
+    };
+    try {
+      for (const phrase of phrases) await macKeyup(box, phrase);
+      expect(calls).toEqual(phrases);
+      await macKeyup(other, '반갑습니다');
+      expect(calls).toEqual([...phrases, '반갑습니다']);
+    } finally {
+      stop();
+    }
+  });
+
   it('rewrites again after the IME echo of the first composing Control+Enter', () => {
     const { box, calls, stop } = composingField();
     press(box, { key: 'Control', code: 'ControlLeft', ctrlKey: true });

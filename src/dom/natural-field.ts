@@ -321,12 +321,12 @@ export function installNaturalFieldShortcut(
   let controlDown = false;
   /**
    * The composing Enter keydown has been seen and compositionend has not. Chrome on a
-   * Mac often delivers that Enter's keyup, with Control, before compositionend. The
-   * syllable is not in the field yet. Starting on that keyup either rewrites the older
-   * Korean and then ignores the commit, or the read fails and the arm is dropped, so
-   * the commit has nothing left to finish. Which of the two orders Chrome picks varies
-   * from one key to the next, which is why the same field sometimes rewrites and
-   * sometimes stays Korean.
+   * Mac often delivers that Enter's keyup, with Control, before compositionend, and the
+   * keyup can still be isComposing. The syllable is not in the field yet. Starting on
+   * that keyup either rewrites the older Korean and then ignores the commit, or the
+   * read fails and the arm is dropped, so the commit has nothing left to finish.
+   * Which order Chrome picks varies from one key to the next, which is why the same
+   * field sometimes rewrites and sometimes stays Korean.
    */
   let compositionOpen = false;
   /** Control arrived on keyup before the syllable was committed, and keydown did not arm. */
@@ -581,21 +581,30 @@ export function installNaturalFieldShortcut(
     }
     releaseStaleControl(event);
     expireHold();
-    if (started) return;
-    if (compositionOpen && !isEnterKey(event)) {
-      compositionOpen = false;
-      clearPending();
-      pendingTarget = null;
-    }
-    if (compositionOpen && event.isComposing !== true && isEnterKey(event)) {
-      if (event.altKey === true || event.shiftKey === true || event.metaKey === true) {
+    const controlHeld = eventReportsControl(event) || controlDown;
+    const blockedModifier =
+      event.altKey === true || event.shiftKey === true || event.metaKey === true;
+    // Mac Hangul often delivers this Enter's keyup, still isComposing and with Control
+    // only here, before compositionend. The keydown did not arm. Leaving the keyup
+    // on the floor drops the chord, so the echo is not swallowed and the committed
+    // syllable has nothing waiting for it. The same field then rewrites or does not
+    // depending on which order Chrome picked. Wait for compositionend, and keep the
+    // short fallback when that event never arrives. A rewrite already in flight must
+    // not make this keyup return early.
+    if (
+      isEnterKey(event) &&
+      (compositionOpen || (event.isComposing === true && controlHeld)) &&
+      (event.isComposing !== true || controlHeld)
+    ) {
+      if (blockedModifier) {
         compositionOpen = false;
         clearPending();
         pendingTarget = null;
+        armed = false;
+        armedTarget = null;
         return;
       }
-      // releaseStaleControl already dropped a latch this keyup does not confirm.
-      if (!eventReportsControl(event) && !controlDown) {
+      if (!controlHeld) {
         armed = false;
         armedTarget = null;
         pendingTarget = null;
@@ -603,11 +612,18 @@ export function installNaturalFieldShortcut(
         clearPending();
         return;
       }
+      clearStarted();
       if (!armed) pendingTarget = event.target;
-      // The echo can arrive before compositionend and before this keydown ever armed.
+      compositionOpen = true;
       holdFollowUp();
       schedulePendingStart();
       return;
+    }
+    if (started) return;
+    if (compositionOpen && !isEnterKey(event)) {
+      compositionOpen = false;
+      clearPending();
+      pendingTarget = null;
     }
     if (armed) {
       if (settle(keyOf('keyup', event), event.target)) holdFollowUp();
