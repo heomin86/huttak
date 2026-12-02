@@ -102,7 +102,11 @@ export default defineContentScript({
     bridge.__sakuttoContentBridgeReady = true;
 
     const stopNaturalField = installNaturalFieldShortcut(document, {
-      labels: { running: t('naturalRunning'), failed: t('naturalFailed') },
+      labels: {
+        running: t('naturalRunning'),
+        failed: t('naturalFailed'),
+        changed: t('naturalChanged'),
+      },
       rewrite: async (text, signal) => {
         if (!__SAKUTTO_FAKE_ENGINE__) void requestEngineWarm();
         const settings = await loadSettings();

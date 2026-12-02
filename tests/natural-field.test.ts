@@ -186,6 +186,52 @@ describe('Control+Enter on a web page', () => {
     stop();
   });
 
+  it('says so when the field changed before the English came back', async () => {
+    document.body.innerHTML = '<textarea></textarea>';
+    const box = document.querySelector('textarea')!;
+    box.value = '오늘 늦어요';
+    let finish: (value: string) => void = () => undefined;
+    const stop = installNaturalFieldShortcut(document, {
+      labels: { ...labels, changed: 'Changed' },
+      rewrite: () =>
+        new Promise<string>((resolve) => {
+          finish = resolve;
+        }),
+    });
+
+    press(box, { key: 'Enter', ctrlKey: true });
+    box.value = '오늘 늦어요. 다시';
+    finish('Running late.');
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(box.value).toBe('오늘 늦어요. 다시');
+    expect(document.querySelector('sakutto-natural-status')?.textContent).toBe('Changed');
+    stop();
+  });
+
+  it('forgets a Control keyup lost to another window', async () => {
+    document.body.innerHTML = '<textarea></textarea>';
+    const box = document.querySelector('textarea')!;
+    box.value = '오늘 늦어';
+    const seen: string[] = [];
+    const stop = installNaturalFieldShortcut(document, {
+      labels,
+      rewrite: (text) => {
+        seen.push(text);
+        return Promise.resolve('Late.');
+      },
+    });
+
+    press(box, { key: 'Control', code: 'ControlLeft', ctrlKey: true });
+    window.dispatchEvent(new Event('blur'));
+    // A plain composing Enter, then its commit. Without the reset the latch reads Control.
+    press(box, { key: 'Enter', code: 'Enter', keyCode: 229, isComposing: true });
+    box.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '요' }));
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    expect(seen).toEqual([]);
+    stop();
+  });
+
   it('ignores a key that is still composing', () => {
     document.body.innerHTML = '<textarea></textarea>';
     const box = document.querySelector('textarea')!;

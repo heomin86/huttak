@@ -197,6 +197,103 @@ function isControlHeldEnter(event: NaturalRewriteKey): boolean {
   return event.ctrlKey === true && !blocksNaturalRewrite(event) && isEnterIdentity(event);
 }
 
+/** The parts of a KeyboardEvent the Control latch reads. */
+export interface ControlKeyEvent {
+  key?: string;
+  code?: string;
+  keyCode?: number;
+  ctrlKey?: boolean;
+  metaKey?: boolean;
+  altKey?: boolean;
+  shiftKey?: boolean;
+  isComposing?: boolean;
+  getModifierState?: (key: string) => boolean;
+}
+
+function isControlKeyEvent(event: ControlKeyEvent): boolean {
+  return event.key === 'Control' || event.code === 'ControlLeft' || event.code === 'ControlRight';
+}
+
+/** The IME still owns this key: the keydown reports Process, 229, or isComposing. */
+export function isComposingKeyEvent(event: ControlKeyEvent): boolean {
+  return (
+    event.isComposing === true ||
+    event.keyCode === 229 ||
+    event.key === 'Process' ||
+    event.key === 'Unidentified'
+  );
+}
+
+function reportsControl(event: ControlKeyEvent): boolean {
+  if (event.ctrlKey === true) return true;
+  return typeof event.getModifierState === 'function' && event.getModifierState('Control');
+}
+
+/**
+ * Physical Control, tracked from its own keydown and keyup. Chrome's Hangul IME on a Mac
+ * often sends the composing Enter keydown without ctrlKey while Control is held, so the
+ * event alone cannot say whether this is Control+Enter.
+ *
+ * A Control keyup lost to another window or the input source switcher would leave the
+ * latch set. A committed key that does not report Control clears it, and so does `reset`
+ * on blur. Composing keys cannot clear it: they are the ones that drop ctrlKey.
+ */
+export class ControlLatch {
+  private down = false;
+
+  keydown(event: ControlKeyEvent): void {
+    if (isControlKeyEvent(event)) {
+      this.down = true;
+      return;
+    }
+    if (!isComposingKeyEvent(event) && !reportsControl(event)) this.down = false;
+  }
+
+  keyup(event: ControlKeyEvent): void {
+    if (isControlKeyEvent(event)) {
+      this.down = false;
+      return;
+    }
+    if (!isComposingKeyEvent(event) && !reportsControl(event)) this.down = false;
+  }
+
+  reset(): void {
+    this.down = false;
+  }
+
+  /** Whether Control is held for this key, counting a keydown that dropped ctrlKey. */
+  held(event: ControlKeyEvent): boolean {
+    if (reportsControl(event)) return true;
+    return this.down && !isControlKeyEvent(event);
+  }
+
+  /** `held` as a NaturalRewriteKey. */
+  toRewriteKey(type: 'keydown' | 'keyup', event: ControlKeyEvent): NaturalRewriteKey {
+    return {
+      type,
+      key: event.key ?? '',
+      code: event.code ?? '',
+      keyCode: event.keyCode ?? 0,
+      ctrlKey: this.held(event),
+      metaKey: event.metaKey === true,
+      altKey: event.altKey === true,
+      shiftKey: event.shiftKey === true,
+      isComposing: event.isComposing === true,
+    };
+  }
+}
+
+/**
+ * The composing Enter keydown armed nothing, and its keyup is the first event that
+ * carries Control. A keyup that is still composing arms the gesture for compositionend;
+ * one that comes after the commit runs the rewrite now. Anything else lets the chord go.
+ */
+export function recoverControlOnKeyup(key: NaturalRewriteKey): 'arm' | 'run' | 'drop' {
+  if (key.type !== 'keyup' || key.ctrlKey !== true) return 'drop';
+  if (blocksNaturalRewrite(key) || !isEnterIdentity(key)) return 'drop';
+  return key.isComposing === true ? 'arm' : 'run';
+}
+
 /**
  * Per-request ceiling for the typed box. It matches `MAX_SEGMENT_TEXT` so a request the
  * UI accepts is not rejected by the offscreen protocol. The engine still splits the text
