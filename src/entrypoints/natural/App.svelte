@@ -16,9 +16,12 @@
   import type { Settings } from '@/shared/settings';
   import { loadSettings, subscribeSettings } from '@/shared/storage';
   import {
+    ControlLatch,
     MAX_TYPED_CHARS,
     copyTranslation,
+    isComposingKeyEvent,
     normalizeTypedInput,
+    recoverControlOnKeyup,
     settleNaturalRewriteKey,
     typedReadiness,
     type NaturalRewriteKey,
@@ -39,6 +42,14 @@
   let abortController = $state<AbortController | null>(null);
   /** Control+Enter arrived while Hangul was still composing. */
   let rewriteArmed = $state(false);
+  /** Physical Control: a composing Enter keydown on a Mac can omit ctrlKey. */
+  const control = new ControlLatch();
+  /**
+   * A composing Enter keydown that armed nothing. Its keyup may still carry Control, and
+   * that is the reader's Control+Enter. Without this the same key rewrote or did nothing
+   * depending on whether Chrome put Control on the keydown.
+   */
+  let unarmedComposingEnter = false;
 
   let trimmed = $derived(normalizeTypedInput(sourceText));
   let tooLong = $derived(trimmed.length > MAX_TYPED_CHARS);
@@ -146,29 +157,35 @@
     void rewriteKorean();
   }
 
-  function keyboardRewriteEvent(
-    type: 'keydown' | 'keyup',
-    event: KeyboardEvent,
-  ): NaturalRewriteKey {
-    return {
-      type,
-      key: event.key,
-      code: event.code,
-      keyCode: event.keyCode,
-      ctrlKey: event.ctrlKey,
-      metaKey: event.metaKey,
-      altKey: event.altKey,
-      shiftKey: event.shiftKey,
-      isComposing: event.isComposing,
-    };
+  function isEnterEvent(event: KeyboardEvent): boolean {
+    return (
+      event.key === 'Enter' ||
+      event.code === 'Enter' ||
+      event.code === 'NumpadEnter' ||
+      event.keyCode === 13
+    );
   }
 
   function onSourceKeydown(event: KeyboardEvent) {
-    applyRewriteKey(keyboardRewriteEvent('keydown', event), event);
+    control.keydown(event);
+    if (event.key === 'Control') return;
+    const composingEnter = isComposingKeyEvent(event) && isEnterEvent(event);
+    applyRewriteKey(control.toRewriteKey('keydown', event), event);
+    if (composingEnter) unarmedComposingEnter = !rewriteArmed;
+    else if (!isEnterEvent(event)) unarmedComposingEnter = false;
   }
 
   function onSourceKeyup(event: KeyboardEvent) {
-    applyRewriteKey(keyboardRewriteEvent('keyup', event), event);
+    control.keyup(event);
+    const key = control.toRewriteKey('keyup', event);
+    if (unarmedComposingEnter && !rewriteArmed && isEnterEvent(event)) {
+      unarmedComposingEnter = false;
+      const next = recoverControlOnKeyup(key);
+      if (next === 'arm') rewriteArmed = true;
+      else if (next === 'run') void rewriteKorean();
+      return;
+    }
+    applyRewriteKey(key, event);
   }
 
   function onSourceCompositionEnd() {
@@ -220,6 +237,9 @@
       void refreshEngine();
     };
     browser.runtime.onMessage.addListener(onMessage);
+    // A Control keyup lost to another window must not leave the latch set.
+    const releaseControl = () => control.reset();
+    window.addEventListener('blur', releaseControl);
 
     void loadSettings()
       .then((loaded) => {
@@ -232,6 +252,7 @@
     return () => {
       unsubscribeSettings();
       browser.runtime.onMessage.removeListener(onMessage);
+      window.removeEventListener('blur', releaseControl);
       abortController?.abort();
     };
   });

@@ -936,6 +936,9 @@
   "naturalFailed": {
     "message": "英語に書き換えられませんでした。入力した文章はそのままなので、もう一度試してください。"
   },
+  "naturalChanged": {
+    "message": "書き換え中に入力欄の文章が変わったので、そのままにしました。もう一度 Control+Enter を押してください。"
+  },
   "naturalDirectionHint": {
     "message": "韓国語をアメリカ英語に書き換えます。ページ翻訳の設定は変えません。"
   },

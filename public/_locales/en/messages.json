@@ -936,6 +936,9 @@
   "naturalFailed": {
     "message": "This could not be rewritten. Your Korean is unchanged; try again."
   },
+  "naturalChanged": {
+    "message": "The text in the field changed while rewriting, so it was left as is. Press Control+Enter again."
+  },
   "naturalDirectionHint": {
     "message": "Rewrites Korean into American English. It does not change your page-translation settings."
   },

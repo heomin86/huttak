@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { MAX_SEGMENT_TEXT } from '@/engine/offscreen/protocol';
 import {
+  ControlLatch,
   MAX_TYPED_CHARS,
   copyTranslation,
   isNaturalRewriteShortcut,
@@ -10,6 +11,7 @@ import {
   type NaturalRewriteKey,
   normalizeTypedInput,
   planTypedTranslation,
+  recoverControlOnKeyup,
   typedReadiness,
   typedTargetNeedsChrome,
   type TypedReadinessInput,
@@ -270,5 +272,51 @@ describe('copying a translation', () => {
     ).toBe(false);
     expect(await copyTranslation('訳文', null)).toBe(false);
     expect(await copyTranslation('   ', { writeText: async () => undefined })).toBe(false);
+  });
+});
+
+describe('Control held while the Hangul IME drops ctrlKey', () => {
+  const composingEnter = { key: 'Enter', code: 'Enter', keyCode: 229, isComposing: true };
+
+  it('counts Control from its own keydown for a composing Enter without ctrlKey', () => {
+    const latch = new ControlLatch();
+    expect(latch.held(composingEnter)).toBe(false);
+    latch.keydown({ key: 'Control', code: 'ControlLeft', ctrlKey: true });
+    latch.keydown(composingEnter);
+    expect(latch.held(composingEnter)).toBe(true);
+    const key = latch.toRewriteKey('keydown', composingEnter);
+    expect(reduceNaturalRewriteKey(false, key)).toEqual({ armed: true, run: false });
+
+    latch.keyup({ key: 'Control', code: 'ControlLeft' });
+    expect(latch.held(composingEnter)).toBe(false);
+  });
+
+  it('drops a stale latch on a committed key or on reset, but not on a composing key', () => {
+    const latch = new ControlLatch();
+    latch.keydown({ key: 'Control', code: 'ControlLeft', ctrlKey: true });
+    latch.keydown({ key: 'Process', keyCode: 229, isComposing: true });
+    expect(latch.held(composingEnter)).toBe(true);
+    latch.keydown({ key: 'a', code: 'KeyA', keyCode: 65 });
+    expect(latch.held(composingEnter)).toBe(false);
+
+    latch.keydown({ key: 'Control', code: 'ControlLeft', ctrlKey: true });
+    latch.reset();
+    expect(latch.held(composingEnter)).toBe(false);
+  });
+
+  it('never reports the Control key itself as Control+something', () => {
+    const latch = new ControlLatch();
+    latch.keydown({ key: 'Control', code: 'ControlLeft', ctrlKey: true });
+    expect(latch.held({ key: 'Control', code: 'ControlLeft' })).toBe(false);
+  });
+
+  it('recovers the chord from a keyup that is the first to carry Control', () => {
+    const base: NaturalRewriteKey = { type: 'keyup', key: 'Enter', code: 'Enter', ctrlKey: true };
+    expect(recoverControlOnKeyup({ ...base, isComposing: true })).toBe('arm');
+    expect(recoverControlOnKeyup({ ...base, isComposing: false })).toBe('run');
+    expect(recoverControlOnKeyup({ ...base, ctrlKey: false })).toBe('drop');
+    expect(recoverControlOnKeyup({ ...base, metaKey: true })).toBe('drop');
+    expect(recoverControlOnKeyup({ ...base, key: 'a', code: 'KeyA' })).toBe('drop');
+    expect(recoverControlOnKeyup({ ...base, type: 'keydown' })).toBe('drop');
   });
 });

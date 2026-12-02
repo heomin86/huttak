@@ -245,7 +245,11 @@ export function applyNaturalFieldResult(draft: NaturalFieldDraft, english: strin
 
 export interface NaturalFieldShortcut {
   rewrite(text: string, signal: AbortSignal): Promise<string>;
-  labels: { running: string; failed: string };
+  /**
+   * `changed`: the English came back but the field no longer held the Korean that was
+   * sent, so it was not written. Shown instead of disappearing without a word.
+   */
+  labels: { running: string; failed: string; changed?: string };
 }
 
 function statusNode(doc: Document): HTMLElement {
@@ -675,9 +679,11 @@ export function installNaturalFieldShortcut(
       .then((english) => {
         if (token !== generation || current.signal.aborted) return;
         if (english.trim().length === 0 || !applyNaturalFieldResult(draft, english)) {
-          // An empty result is a failed rewrite. A field that changed under us is the
-          // reader still typing, so the status just goes away.
+          // An empty result is a failed rewrite. A field that changed under us keeps the
+          // reader's text, and says so: a status that just vanished looked like the key
+          // had done nothing.
           if (english.trim().length === 0) show(shortcut.labels.failed, false);
+          else if (shortcut.labels.changed) show(shortcut.labels.changed, false);
           else hide();
           return;
         }
@@ -690,9 +696,24 @@ export function installNaturalFieldShortcut(
     return true;
   };
 
+  /**
+   * Leaving the page (another app, the input source switcher, another tab) can take the
+   * Control keyup with it. A latch left set turns the next composing plain Enter into a
+   * rewrite, and composing keys never clear it.
+   */
+  const onFocusLost = (): void => {
+    controlDown = false;
+  };
+  const onVisibility = (): void => {
+    if (doc.visibilityState === 'hidden') controlDown = false;
+  };
+
+  const view = doc.defaultView;
   doc.addEventListener('keydown', onKeyDown, true);
   doc.addEventListener('keyup', onKeyUp, true);
   doc.addEventListener('compositionend', onCompositionEnd, true);
+  doc.addEventListener('visibilitychange', onVisibility);
+  view?.addEventListener('blur', onFocusLost);
   return () => {
     clearPending();
     generation += 1;
@@ -700,6 +721,8 @@ export function installNaturalFieldShortcut(
     doc.removeEventListener('keydown', onKeyDown, true);
     doc.removeEventListener('keyup', onKeyUp, true);
     doc.removeEventListener('compositionend', onCompositionEnd, true);
+    doc.removeEventListener('visibilitychange', onVisibility);
+    view?.removeEventListener('blur', onFocusLost);
     hide();
   };
 }
