@@ -128,7 +128,7 @@ Drag a selection and a ㅎ icon appears beside it. Click the icon to translate. 
 
 ### Always translate this site
 
-**Always translate this site** in the popup translates the whole page whenever you open that site. Chrome asks for access to that site then. It does not grant every site at once.
+**Always translate this site** in the popup translates only the post or article whenever you open that site, when that site has no saved scope. A scope already saved for the site is left as it is. Chrome asks for access to that site then. It does not grant every site at once.
 
 ## Translation engines
 

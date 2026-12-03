@@ -4,7 +4,13 @@
   import { shouldHintBuiltInFallback } from '@/engine/model/suggestion';
   import type { GlossaryEntry } from '@/engine/types';
   import type { SiteAuto, SiteRule } from '@/dom/sites';
-  import { loadSiteRules, pageHost, saveSiteRule, subscribeSiteRules } from '@/dom/sites';
+  import {
+    applySitePatch,
+    loadSiteRules,
+    pageHost,
+    saveSiteRule,
+    subscribeSiteRules,
+  } from '@/dom/sites';
   import type { EngineCapabilities } from '@/shared/capabilities';
   import type { EngineStatus } from '@/shared/engine-status';
   import { currentUiLanguage, t } from '@/shared/i18n';
@@ -103,7 +109,7 @@
   async function patchSite(host: string, patch: Partial<SiteRule>) {
     const current = rules[host];
     if (!current) return;
-    await saveSiteRule({ ...current, ...patch, host });
+    await saveSiteRule(applySitePatch(current, { ...patch, host }));
     await loadRules();
   }
 
@@ -120,7 +126,7 @@
     }
     const current = rules[host];
     if (!current) return;
-    await saveSiteRule({ ...current, auto });
+    await saveSiteRule(applySitePatch(current, { auto }));
     await loadRules();
   }
 
@@ -142,7 +148,7 @@
     }
     const current = rules[glossaryScope];
     if (!current) return;
-    await saveSiteRule({ ...current, host: glossaryScope, glossary: entries });
+    await saveSiteRule(applySitePatch(current, { host: glossaryScope, glossary: entries }));
     await loadRules();
   }
 
