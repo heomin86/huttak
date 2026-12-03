@@ -8,7 +8,14 @@ import { installNaturalFieldShortcut } from '@/dom/natural-field';
 import { collectNaturalRewrite } from '@/dom/natural-rewrite';
 import type { OverlayLabels } from '@/dom/overlay';
 import { PageSession, preferencesFor } from '@/dom/session';
-import { loadSiteRule, pageHost, saveSiteRule, subscribeSiteRules } from '@/dom/sites';
+import {
+  alwaysOpenScope,
+  applySitePatch,
+  loadSiteRule,
+  pageHost,
+  saveSiteRule,
+  subscribeSiteRules,
+} from '@/dom/sites';
 import { isDefaultAltSShortcut, isPlainAltS } from '@/shared/shortcuts';
 import { t } from '@/shared/i18n';
 import {
@@ -137,7 +144,7 @@ export default defineContentScript({
         preferences: preferencesFor(settings, rule, host),
         onSitePatch: async (patch) => {
           const current = await loadSiteRule(host);
-          await saveSiteRule({ ...current, ...patch, host });
+          await saveSiteRule(applySitePatch(current, { ...patch, host }));
         },
         onGrantSite: () => requestSiteAccess(host),
         selectionKey: (event) => allowSelectionShortcut && isPlainAltS(event),
@@ -194,7 +201,7 @@ export default defineContentScript({
           void requestEngineWarm();
           void requestEngineTier(session);
         }
-        void session.translate().then(() => syncCaptions());
+        void session.translate(alwaysOpenScope(rule)).then(() => syncCaptions());
       }
       return { session, syncCaptions };
     })();

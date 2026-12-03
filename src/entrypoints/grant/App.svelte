@@ -1,6 +1,12 @@
 <script lang="ts">
   import { browser } from 'wxt/browser';
-  import { isSiteHost, loadSiteRule, saveSiteRule, siteAccessOrigins } from '@/dom/sites';
+  import {
+    applySitePatch,
+    isSiteHost,
+    loadSiteRule,
+    saveSiteRule,
+    siteAccessOrigins,
+  } from '@/dom/sites';
   import { t } from '@/shared/i18n';
 
   const host = new URL(location.href).searchParams.get('host') ?? '';
@@ -27,7 +33,7 @@
     }
     try {
       const current = await loadSiteRule(host);
-      await saveSiteRule({ ...current, host, auto: 'always' });
+      await saveSiteRule(applySitePatch(current, { host, auto: 'always' }));
     } catch {
       message = t('siteGrantDenied');
       pending = false;

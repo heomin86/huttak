@@ -21,6 +21,7 @@
   import type { Settings } from '@/shared/settings';
   import { loadSettings, saveSettings, subscribeSettings } from '@/shared/storage';
   import {
+    applySitePatch,
     loadSiteRule,
     pageHost,
     siteAccessOrigins,
@@ -168,7 +169,7 @@
     if (!host) return;
     try {
       const current = await loadSiteRule(host);
-      rule = await saveSiteRule({ ...current, ...patch, host });
+      rule = await saveSiteRule(applySitePatch(current, { ...patch, host }));
       settingsError = null;
     } catch {
       settingsError = 'save';

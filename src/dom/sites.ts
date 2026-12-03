@@ -9,9 +9,17 @@ const SITE_RULES_KEY = 'siteRules';
 
 export type SiteAuto = 'ask' | 'always' | 'never';
 
+/** Whole page, or the post / article only (Alt+P / Option+P). */
+export type SiteScope = 'page' | 'post';
+
 export interface SiteRule {
   host: string;
   auto: SiteAuto;
+  /**
+   * Scope remembered for always-translate on this host.
+   * Absent on rules saved before a scope was chosen.
+   */
+  scope?: SiteScope;
   display?: DisplayMode;
   targetLanguage?: TargetLanguage;
   glossary?: GlossaryEntry[];
@@ -36,11 +44,36 @@ export function normalizeSiteRule(host: string, value: unknown): SiteRule | null
     auto: value.auto === 'always' || value.auto === 'never' ? value.auto : 'ask',
   };
 
+  if (value.scope === 'page' || value.scope === 'post') rule.scope = value.scope;
   if (value.display === 'bilingual' || value.display === 'replace') rule.display = value.display;
   if (isTargetLanguage(value.targetLanguage)) rule.targetLanguage = value.targetLanguage;
   const glossary = normalizeGlossary(value.glossary);
   if (glossary.length > 0) rule.glossary = glossary;
   return rule;
+}
+
+/**
+ * Merge a site-rule edit. Turning on always-translate with no saved scope remembers
+ * posts only. A scope already stored for that site is left as-is.
+ */
+export function applySitePatch(current: SiteRule, patch: Partial<SiteRule>): SiteRule {
+  const next: SiteRule = {
+    ...current,
+    ...patch,
+    host: patch.host && patch.host.length > 0 ? patch.host : current.host,
+  };
+  if (patch.auto !== 'always') return next;
+  if (current.scope === 'page' || current.scope === 'post') {
+    next.scope = current.scope;
+    return next;
+  }
+  next.scope = patch.scope === 'page' || patch.scope === 'post' ? patch.scope : 'post';
+  return next;
+}
+
+/** Scope used when an always-translate site opens. An unset scope stays the whole page. */
+export function alwaysOpenScope(rule: Pick<SiteRule, 'scope'>): SiteScope {
+  return rule.scope === 'post' ? 'post' : 'page';
 }
 
 export function normalizeSiteRules(value: unknown): Record<string, SiteRule> {
