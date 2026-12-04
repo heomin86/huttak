@@ -137,6 +137,162 @@ describe('writing the English back', () => {
   });
 });
 
+const SUSPENSION =
+  "If you feel you've been wrongfully suspended from your account or stopped earning income, you can file a request.";
+
+/**
+ * A contenteditable that keeps its own leaves, the way X's composer does.
+ * A link is an atomic leaf between text nodes. `insertText` (what `execCommand`
+ * does, and it never fires `beforeinput`) inserts the string beside that link
+ * and leaves the Korean in place. A later piece is inserted again, so the
+ * English overlaps and the link is copied. A direct DOM write is undone.
+ * `beforeinput` `insertReplacementText` whose selection covers every leaf,
+ * anchored on text nodes, replaces the field once.
+ */
+function installRichLinkEditor(field: HTMLElement): {
+  states: string[];
+  refill: (prefix: string, label: string, suffix: string) => void;
+  stop: () => void;
+} {
+  type Leaf = { kind: 'text'; text: string } | { kind: 'link'; text: string };
+  let model: Leaf[] = [];
+  let rendering = false;
+  const states: string[] = [];
+  const original = document.execCommand;
+
+  const plain = (): string => model.map((leaf) => leaf.text).join('');
+
+  const render = (): void => {
+    rendering = true;
+    field.replaceChildren();
+    for (const leaf of model) {
+      if (leaf.kind === 'text') {
+        field.append(document.createTextNode(leaf.text));
+        continue;
+      }
+      const link = document.createElement('a');
+      link.href = 'https://t.co/S21uyfoFK4';
+      link.textContent = leaf.text;
+      field.append(link);
+    }
+    rendering = false;
+    states.push(field.textContent ?? '');
+  };
+
+  const refill = (prefix: string, label: string, suffix: string): void => {
+    model = [
+      { kind: 'text', text: prefix },
+      { kind: 'link', text: label },
+      { kind: 'text', text: suffix },
+    ];
+    render();
+  };
+
+  const coversEveryLeaf = (): boolean => {
+    const selection = field.ownerDocument.getSelection();
+    if (!selection || selection.rangeCount === 0 || selection.isCollapsed) return false;
+    if (selection.anchorNode?.nodeType !== Node.TEXT_NODE) return false;
+    if (selection.focusNode?.nodeType !== Node.TEXT_NODE) return false;
+    const selected = selection.toString();
+    return selected === plain() || selected === (field.textContent ?? '');
+  };
+
+  field.addEventListener('beforeinput', (event) => {
+    if (!(event instanceof InputEvent)) return;
+    if (event.inputType !== 'insertReplacementText' || !coversEveryLeaf()) return;
+    event.preventDefault();
+    model = [{ kind: 'text', text: event.data ?? '' }];
+    render();
+  });
+
+  document.execCommand = ((command: string, showUI?: boolean, value?: string): boolean => {
+    if (command === 'insertText' && typeof value === 'string') {
+      const linkAt = model.findIndex((leaf) => leaf.kind === 'link');
+      const piece: Leaf = { kind: 'text', text: value };
+      if (linkAt === -1) model.push(piece);
+      else model.splice(linkAt, 0, piece, { kind: 'link', text: 'http://request.you' });
+      render();
+      return true;
+    }
+    return typeof original === 'function' ? original.call(document, command, showUI, value) : false;
+  }) as typeof document.execCommand;
+
+  const observer = new MutationObserver(() => {
+    if (rendering) return;
+    const links = field.querySelectorAll('a').length;
+    const modelLinks = model.filter((leaf) => leaf.kind === 'link').length;
+    if ((field.textContent ?? '') === plain() && links === modelLinks) return;
+    render();
+  });
+  observer.observe(field, { childList: true, subtree: true, characterData: true });
+
+  return {
+    states,
+    refill,
+    stop: () => {
+      observer.disconnect();
+      document.execCommand = original;
+    },
+  };
+}
+
+describe('Control+Enter in a composer that splits text around a link', () => {
+  it('replaces the whole field once when the English streams in pieces, then again', async () => {
+    document.body.innerHTML = '<div id="editor" contenteditable="true"></div>';
+    const editor = document.querySelector('div')!;
+    const rich = installRichLinkEditor(editor);
+    const slice = "'ve been wrongfully suspended";
+    const second = 'Thank you. If the suspension was a mistake, you can file a request.';
+    const headOf = (full: string): string => full.slice(0, full.indexOf('request.')).trim();
+    const stream = (full: string, publish?: (piece: string) => void): void => {
+      publish?.(headOf(full));
+      publish?.(full);
+    };
+    const stop = installNaturalFieldShortcut(document, {
+      labels,
+      rewrite: (_text, _signal, publish?: (piece: string) => void) => {
+        const full = editor.textContent?.includes('감사합니다') ? second : SUSPENSION;
+        stream(full, publish);
+        return Promise.resolve(full);
+      },
+    });
+
+    try {
+      rich.refill(
+        '다 오해는 아니구요 ㅋ ',
+        'http://request.you',
+        '지가 억울하다고 느끼면 이의신청 하시면 됩니다.',
+      );
+      editor.focus();
+      const first = press(editor, { key: 'Enter', code: 'Enter', ctrlKey: true });
+      expect(first.defaultPrevented).toBe(true);
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(editor.textContent).toBe(SUSPENSION);
+      expect(editor.querySelectorAll('a')).toHaveLength(0);
+      expect(editor.textContent?.split(slice).length).toBe(2);
+      expect(rich.states).toContain(headOf(SUSPENSION));
+      expect(rich.states.at(-1)).toBe(SUSPENSION);
+
+      rich.refill('감사합니다 ', 'http://request.you', '확인 부탁드립니다.');
+      editor.focus();
+      const again = press(editor, { key: 'Enter', code: 'Enter', ctrlKey: true });
+      expect(again.defaultPrevented).toBe(true);
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(editor.textContent).toBe(second);
+      expect(editor.querySelectorAll('a')).toHaveLength(0);
+      expect(editor.textContent?.includes('감사합니다')).toBe(false);
+      expect(editor.textContent?.split('you can file a request.').length).toBe(2);
+    } finally {
+      stop();
+      rich.stop();
+    }
+  });
+});
+
 describe('Control+Enter on a web page', () => {
   it('rewrites Korean and ignores Command+Enter and English', async () => {
     document.body.innerHTML = '<textarea></textarea>';
@@ -915,5 +1071,25 @@ describe('the webpage rewrite request', () => {
     expect(options!.src).toBe('ko');
     expect(options!.tgt).toBe('en');
     expect(options!.glossary).toEqual([{ source: '회의', target: 'the meeting' }]);
+  });
+
+  it('keeps one copy when a streamed snapshot repeats the English', async () => {
+    const full = SUSPENSION;
+    const engine: Engine = {
+      async *translate() {
+        yield { id: 'natural-field', textDelta: full.slice(0, full.indexOf('request.')) };
+        yield { id: 'natural-field', textDelta: full };
+        yield { id: 'natural-field', final: full.slice(0, 24) };
+      },
+    };
+
+    const result = await collectNaturalRewrite(
+      engine,
+      '다 오해는 아니구요 ㅋ 이의신청 하시면 됩니다.',
+      new AbortController().signal,
+    );
+
+    expect(result).toBe(full);
+    expect(result.split("'ve been wrongfully suspended").length).toBe(2);
   });
 });

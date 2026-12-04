@@ -44,6 +44,11 @@ export interface NaturalFieldDraft {
   selectionStart: number;
   selectionEnd: number;
   range: Range | null;
+  /**
+   * English already written for this draft. The next streamed piece replaces
+   * this text, so a chunk is not inserted beside the previous one.
+   */
+  written?: string;
 }
 
 function plainText(field: HTMLElement): string {
@@ -163,6 +168,93 @@ function imeTrailingNewline(current: string, raw: string): number {
   return 0;
 }
 
+/** A contenteditable's innerText sometimes keeps the newline the IME just inserted. */
+function fieldShows(current: string, expected: string): boolean {
+  return current === expected || imeTrailingNewline(current, expected) > 0;
+}
+
+function heldSource(draft: NaturalFieldDraft): string {
+  return draft.written ?? draft.raw;
+}
+
+function textNodesIn(root: Node): Text[] {
+  const nodes: Text[] = [];
+  const visit = (node: Node): void => {
+    if (node.nodeType === Node.TEXT_NODE) {
+      const text = node as Text;
+      if (text.data.length > 0) nodes.push(text);
+      return;
+    }
+    for (const child of node.childNodes) visit(child);
+  };
+  visit(root);
+  return nodes;
+}
+
+/**
+ * Anchors the range on the first and last text nodes. `selectNodeContents`
+ * anchors on the element, which a rich editor cannot map across a link, so
+ * the link stays and the English is inserted beside it. A range from the
+ * first text node to the last one covers that link.
+ */
+function textAnchoredContents(field: HTMLElement): Range {
+  const range = field.ownerDocument.createRange();
+  const nodes = textNodesIn(field);
+  const first = nodes[0];
+  const last = nodes[nodes.length - 1];
+  if (!first || !last) {
+    range.selectNodeContents(field);
+    return range;
+  }
+  range.setStart(first, 0);
+  range.setEnd(last, last.data.length);
+  return range;
+}
+
+function rememberWritten(draft: NaturalFieldDraft, field: HTMLElement, next: string): void {
+  draft.written = next;
+  if (draft.mode !== 'selection') return;
+  const node = textNodesIn(field).find((item) => item.data === next);
+  if (!node) return;
+  const range = field.ownerDocument.createRange();
+  range.selectNodeContents(node);
+  draft.range = range;
+}
+
+/**
+ * One replacement of `range` with `text`. Composers such as the X editor own
+ * their DOM and accept `beforeinput` `insertReplacementText`. `execCommand`
+ * `insertText` does not fire `beforeinput`; the editor then inserts the string
+ * next to a link and leaves the Korean. That result is not a replacement.
+ */
+function replaceRangeAsTyping(
+  field: HTMLElement,
+  range: Range,
+  text: string,
+  expected: string,
+): boolean {
+  const doc = field.ownerDocument;
+  const selection = doc.getSelection();
+  if (!selection || focusedEditableField(doc.activeElement) !== field) return false;
+  selection.removeAllRanges();
+  selection.addRange(range);
+  let handled: boolean;
+  try {
+    handled = !field.dispatchEvent(
+      new InputEvent('beforeinput', {
+        bubbles: true,
+        cancelable: true,
+        inputType: 'insertReplacementText',
+        data: text,
+      }),
+    );
+  } catch {
+    handled = false;
+  }
+  if (handled) return fieldShows(plainText(field), expected);
+  return insertAsTyping(field, text) && fieldShows(plainText(field), expected);
+}
+
 /**
  * Writes the English back only when the field still holds the same Korean. Returns false
  * when the reader kept typing, so a late result does not wipe the newer text.
@@ -178,73 +270,101 @@ export function applyNaturalFieldResult(draft: NaturalFieldDraft, english: strin
   const stillFocused = focusedEditableField(field.ownerDocument.activeElement) === field;
 
   if (field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement) {
-    const newline = draft.mode === 'value' ? imeTrailingNewline(field.value, draft.raw) : 0;
+    const held = heldSource(draft);
+    if (draft.written === next) {
+      if (draft.mode === 'value' && field.value === next) return true;
+      if (
+        draft.mode === 'selection' &&
+        field.value.slice(draft.selectionStart, draft.selectionEnd) === next
+      ) {
+        return true;
+      }
+    }
+    const newline = draft.mode === 'value' ? imeTrailingNewline(field.value, held) : 0;
     const start = draft.mode === 'selection' ? draft.selectionStart : 0;
     const end = draft.mode === 'selection' ? draft.selectionEnd : field.value.length - newline;
-    if (field.value.slice(start, end) !== draft.raw) return false;
+    if (field.value.slice(start, end) !== held) return false;
     const replaceEnd = newline > 0 ? field.value.length : end;
     const expected = field.value.slice(0, start) + next + field.value.slice(replaceEnd);
+    const markWritten = (): void => {
+      draft.written = next;
+      if (draft.mode === 'selection') draft.selectionEnd = start + next.length;
+    };
     if (stillFocused) {
       field.setSelectionRange(start, replaceEnd);
-      if (insertAsTyping(field, next) && field.value === expected) return true;
+      if (insertAsTyping(field, next) && field.value === expected) {
+        markWritten();
+        return true;
+      }
     }
-    if (field.value !== expected && field.value.slice(start, end) !== draft.raw) return false;
+    if (field.value !== expected && field.value.slice(start, end) !== held) return false;
     if (draft.mode === 'selection') {
-      const value =
-        field.value.slice(0, draft.selectionStart) + next + field.value.slice(draft.selectionEnd);
+      const value = field.value.slice(0, start) + next + field.value.slice(end);
       setNativeValue(field, value);
-      const caret = draft.selectionStart + next.length;
+      const caret = start + next.length;
       field.setSelectionRange(caret, caret);
     } else {
-      if (field.value.slice(0, field.value.length - newline) !== draft.raw) return false;
+      if (!fieldShows(field.value, held)) return false;
       setNativeValue(field, next);
       field.setSelectionRange(next.length, next.length);
     }
+    markWritten();
     notifyInput(field, next);
     return true;
   }
 
-  const doc = field.ownerDocument;
-  const selection = doc.getSelection();
-  let target: Range | null = null;
-  if (draft.mode === 'selection' && draft.range) {
-    if (draft.range.startContainer.isConnected && draft.range.toString() === draft.raw) {
-      target = draft.range;
-    }
-  } else if (
-    imeTrailingNewline(plainText(field), draft.raw) > 0 ||
-    plainText(field) === draft.raw
-  ) {
-    target = doc.createRange();
-    target.selectNodeContents(field);
-  }
-  if (!target) return false;
-  if (selection && stillFocused) {
-    selection.removeAllRanges();
-    selection.addRange(target);
-    const before = plainText(field);
-    if (insertAsTyping(field, next) && plainText(field) !== before) return true;
-  }
+  return writeContentEditable(draft, next);
+}
+
+/**
+ * Replaces the whole source once. A link sitting between text nodes is part of
+ * that range, so it is not left in place and copied for every streamed piece.
+ * The piece replaces the Korean, or the piece written before it, never both.
+ */
+function writeContentEditable(draft: NaturalFieldDraft, next: string): boolean {
+  const field = draft.field;
+  const held = heldSource(draft);
+  const current = plainText(field);
 
   if (draft.mode === 'selection' && draft.range) {
     const range = draft.range;
-    if (!range.startContainer.isConnected || range.toString() !== draft.raw) return false;
+    if (!range.startContainer.isConnected || range.toString() !== held) return false;
+    const at = current.indexOf(held);
+    const unique = at >= 0 && current.indexOf(held, at + held.length) < 0;
+    const expected = unique ? current.slice(0, at) + next + current.slice(at + held.length) : next;
+    if (replaceRangeAsTyping(field, range, next, expected)) {
+      rememberWritten(draft, field, next);
+      return true;
+    }
+    if (!range.startContainer.isConnected || range.toString() !== held) return false;
     range.deleteContents();
     range.insertNode(field.ownerDocument.createTextNode(next));
+    rememberWritten(draft, field, next);
     notifyInput(field, next);
     return true;
   }
 
-  if (plainText(field) !== draft.raw && imeTrailingNewline(plainText(field), draft.raw) === 0) {
-    return false;
+  if (draft.written === next && fieldShows(current, next)) return true;
+  if (!fieldShows(current, held)) return false;
+  if (replaceRangeAsTyping(field, textAnchoredContents(field), next, next)) {
+    rememberWritten(draft, field, next);
+    return true;
   }
+  // The editor spliced the piece in beside a link, or ignored the event.
+  // One replacement of the field drops the split nodes and the link.
   field.replaceChildren(field.ownerDocument.createTextNode(next));
+  if (!fieldShows(plainText(field), next)) return false;
+  rememberWritten(draft, field, next);
   notifyInput(field, next);
   return true;
 }
 
 export interface NaturalFieldShortcut {
-  rewrite(text: string, signal: AbortSignal): Promise<string>;
+  /**
+   * `publish` receives each streamed piece already accumulated, so the field
+   * can show it before the final text. Omitting it waits for the return value.
+   */
+  rewrite(text: string, signal: AbortSignal, publish?: (piece: string) => void): Promise<string>;
   /**
    * `changed`: the English came back but the field no longer held the Korean that was
    * sent, so it was not written. Shown instead of disappearing without a word.
@@ -674,8 +794,13 @@ export function installNaturalFieldShortcut(
     const token = ++generation;
     show(shortcut.labels.running, true);
 
+    const publish = (piece: string): void => {
+      if (token !== generation || current.signal.aborted) return;
+      applyNaturalFieldResult(draft, piece);
+    };
+
     void shortcut
-      .rewrite(draft.text, current.signal)
+      .rewrite(draft.text, current.signal, publish)
       .then((english) => {
         if (token !== generation || current.signal.aborted) return;
         if (english.trim().length === 0 || !applyNaturalFieldResult(draft, english)) {
