@@ -262,6 +262,9 @@ function appendSelectionIcon(doc: Document, button: HTMLButtonElement): void {
   button.append(svg);
 }
 
+/** Height of the fixed translate bar. Site chrome pinned to the top is shifted by this. */
+export const BAR_HEIGHT_PX = 40;
+
 const BAR_STYLE = `
 .bar {
   box-sizing: border-box;
@@ -269,7 +272,7 @@ const BAR_STYLE = `
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  height: 40px;
+  height: ${String(BAR_HEIGHT_PX)}px;
   padding: 0 12px;
   border-bottom: 1px solid #d5dde6;
   background: #ffffff;
@@ -383,10 +386,13 @@ export class PageOverlay {
     this.bar.style.display = 'none';
     this.bar.style.position = 'fixed';
     this.bar.style.zIndex = '2147483646';
+    // The bar stays on the top edge. Fixed and sticky site headers ignore padding on
+    // <html>, so `holdTopChrome` moves that chrome down by the bar height instead of
+    // letting this strip cover the page menu (x.com).
     this.bar.style.top = '0';
     this.bar.style.left = '0';
     this.bar.style.right = '0';
-    this.bar.style.height = '40px';
+    this.bar.style.height = `${String(BAR_HEIGHT_PX)}px`;
     const shadow = attachUiShadow(this.bar);
     const style = doc.createElement('style');
     style.textContent = BAR_STYLE;
@@ -418,6 +424,7 @@ export class PageOverlay {
   private onOriginal: () => void = () => undefined;
   private onAlways: () => void = () => undefined;
   private pagePadding: string | null = null;
+  private releaseChrome: (() => void) | null = null;
 
   private pageShift = 0;
 
@@ -431,8 +438,11 @@ export class PageOverlay {
       root.style.paddingTop = paddingWithBar(before);
       this.pageShift = Math.max(0, readPadding(root) - before);
       if (view && view.scrollY > 0 && this.pageShift > 0) view.scrollBy?.(0, this.pageShift);
+      this.releaseChrome = holdTopChrome(this.doc);
       return;
     }
+    this.releaseChrome?.();
+    this.releaseChrome = null;
     if (this.pagePadding === null) return;
     const shift = this.pageShift;
     root.style.paddingTop = this.pagePadding;
@@ -739,7 +749,400 @@ export function translationPageStyle(): string {
   return PAGE_STYLE;
 }
 
-const BAR_HEIGHT_PX = 40;
+/**
+ * A box the translate bar would cover. Coordinates are CSS pixels in the layout viewport.
+ * `ancestorPinned` is true when a fixed or sticky ancestor is already shifted by the bar.
+ */
+export interface TopChromeMetrics {
+  ours: boolean;
+  ancestorPinned: boolean;
+  position: string;
+  /** Computed `top`. Null when it is `auto` or not a length. */
+  topPx: number | null;
+  /** Computed `bottom`. Null when it is `auto` or not a length. */
+  bottomPx: number | null;
+  rectTop: number;
+  rectWidth: number;
+  rectHeight: number;
+  viewportWidth: number;
+  viewportHeight: number;
+  tag: string;
+  role: string | null;
+}
+
+/** Inline geometry that places the box just under the translate bar. */
+export interface TopChromeOffset {
+  topPx: number;
+  /**
+   * Set for a fixed box that already fills the viewport and is not anchored to the
+   * bottom. Moving only `top` would push it past the screen.
+   */
+  heightPx?: number;
+}
+
+/**
+ * Shift that keeps a top-pinned site header visible under the translate bar.
+ * Returns null when the box is not chrome sitting on the top edge.
+ *
+ * Padding on `<html>` moves in-flow content only. A fixed or sticky header with
+ * `top: 0` stays on the viewport edge and slides under the bar, which is what hid
+ * the x.com menu. The bar itself stays at the top; this offset is applied to the page.
+ */
+export function topChromeOffset(metrics: TopChromeMetrics): TopChromeOffset | null {
+  if (metrics.ours || metrics.ancestorPinned) return null;
+  if (metrics.position !== 'fixed' && metrics.position !== 'sticky') return null;
+  if (metrics.topPx === null || metrics.topPx < -1 || metrics.topPx > 1) return null;
+  if (metrics.rectTop < -8 || metrics.rectTop >= BAR_HEIGHT_PX - 1) return null;
+  if (!isTopChromeBox(metrics)) return null;
+
+  const offset: TopChromeOffset = {
+    topPx: BAR_HEIGHT_PX + Math.max(0, metrics.topPx),
+  };
+  if (shouldShrinkFixedChrome(metrics)) {
+    offset.heightPx = Math.max(0, Math.round(metrics.viewportHeight - BAR_HEIGHT_PX));
+  }
+  return offset;
+}
+
+function isTopChromeBox(metrics: TopChromeMetrics): boolean {
+  if (metrics.rectWidth < 48 || metrics.rectHeight < 20) return false;
+  const semantic = isSemanticChrome(metrics.tag, metrics.role);
+  const strip = metrics.rectHeight <= 220 && metrics.rectWidth >= 160;
+  const wide =
+    metrics.viewportWidth > 0 &&
+    metrics.rectWidth >= Math.min(metrics.viewportWidth * 0.6, 480) &&
+    metrics.rectHeight >= 24;
+  const tall =
+    metrics.viewportHeight > 0 &&
+    metrics.rectHeight >= metrics.viewportHeight * 0.45 &&
+    metrics.rectWidth >= 48;
+  if (semantic && (strip || tall || metrics.rectWidth >= 160)) return true;
+  if (strip || wide || tall) return true;
+  return false;
+}
+
+function isSemanticChrome(tag: string, role: string | null): boolean {
+  return (
+    tag === 'header' ||
+    tag === 'nav' ||
+    role === 'banner' ||
+    role === 'navigation' ||
+    role === 'menubar'
+  );
+}
+
+function shouldShrinkFixedChrome(metrics: TopChromeMetrics): boolean {
+  if (metrics.position !== 'fixed') return false;
+  if (metrics.bottomPx !== null && metrics.bottomPx <= 1) return false;
+  if (metrics.viewportHeight <= 0) return false;
+  return (
+    metrics.rectHeight >= metrics.viewportHeight - 4 &&
+    metrics.rectHeight <= metrics.viewportHeight + 4
+  );
+}
+
+const EXTENSION_HOSTS = new Set([
+  'sakutto-bar',
+  'sakutto-status',
+  'sakutto-tip',
+  'sakutto-pop',
+  'sakutto-select',
+  'sakutto-natural-status',
+  'sakutto-perf',
+]);
+
+interface SavedChromeStyle {
+  top: string;
+  topPriority: string;
+  height: string;
+  heightPriority: string;
+  heightTouched: boolean;
+  /** Computed `top` before this bar shifted the box. */
+  baseTopPx: number;
+  baseRectTop: number;
+  baseRectHeight: number;
+  /** The box filled the viewport, so a resize has to keep that relationship. */
+  filledViewport: boolean;
+}
+
+/**
+ * Moves top-pinned site chrome below the translate bar until `release`.
+ * In-flow pages still use the document padding from `reservePage`. This only
+ * catches boxes padding cannot move.
+ */
+function holdTopChrome(doc: Document): () => void {
+  const view = doc.defaultView;
+  const saved = new Map<HTMLElement, SavedChromeStyle>();
+  let disposed = false;
+  let observer: MutationObserver | null = null;
+  let lastSweep = Number.NEGATIVE_INFINITY;
+
+  const sync = (hitTest: boolean): void => {
+    if (disposed) return;
+    for (const element of pinnedTopChrome(doc, hitTest)) {
+      if (saved.has(element)) continue;
+      const measured = measureChrome(element, doc);
+      if (!measured) continue;
+      rememberChrome(saved, element, measured.metrics, measured.offset);
+      if (!chromeOffsetApplied(element, measured.offset)) {
+        writeChromeOffset(element, measured.offset);
+      }
+    }
+    for (const [element, prior] of saved) {
+      if (!element.isConnected) {
+        saved.delete(element);
+        continue;
+      }
+      const offset = offsetForHeldChrome(element, doc, prior);
+      if (!offset || chromeOffsetApplied(element, offset)) continue;
+      rememberChrome(saved, element, null, offset);
+      writeChromeOffset(element, offset);
+    }
+  };
+
+  const schedule = (hitTest: boolean): void => {
+    if (disposed) return;
+    const now = view?.performance.now() ?? 0;
+    if (now - lastSweep < 150) return;
+    lastSweep = now;
+    sync(hitTest);
+  };
+
+  sync(true);
+  queueMicrotask(() => {
+    if (!disposed) armChromeObserver();
+  });
+  const onResize = (): void => {
+    schedule(true);
+  };
+  const onScroll = (): void => {
+    // Hit-testing the viewport on every scroll forces layout. Headers already
+    // shifted stay in `saved` and are re-applied here; a resize scans again.
+    schedule(false);
+  };
+  view?.addEventListener('resize', onResize);
+  doc.addEventListener('scroll', onScroll, true);
+
+  return () => {
+    if (disposed) return;
+    disposed = true;
+    observer?.disconnect();
+    observer = null;
+    view?.removeEventListener('resize', onResize);
+    doc.removeEventListener('scroll', onScroll, true);
+    for (const [element, prior] of saved) restoreChrome(element, prior);
+    saved.clear();
+  };
+
+  function armChromeObserver(): void {
+    observer?.disconnect();
+    observer = null;
+    if (disposed || typeof MutationObserver === 'undefined') return;
+    const elements = [...saved.keys()].filter((element) => element.isConnected);
+    if (elements.length === 0) return;
+    observer = new MutationObserver(() => {
+      if (disposed) return;
+      sync(false);
+      armChromeObserver();
+    });
+    for (const element of elements) {
+      observer.observe(element, { attributes: true, attributeFilter: ['style'] });
+    }
+  }
+}
+
+function pinnedTopChrome(doc: Document, hitTest: boolean): HTMLElement[] {
+  const body = doc.body;
+  if (!body) return [];
+  const found = new Set<HTMLElement>();
+  for (const node of body.querySelectorAll<HTMLElement>(
+    'header, nav, [role="banner"], [role="navigation"], [role="menubar"]',
+  )) {
+    found.add(node);
+  }
+  if (hitTest) {
+    for (const node of elementsAlongTop(doc)) found.add(node);
+  }
+
+  const pinned = new Set<HTMLElement>();
+  for (const node of found) {
+    const outer = outermostPinned(node, doc);
+    if (outer) pinned.add(outer);
+  }
+  return [...pinned].filter((element) => {
+    for (let parent = element.parentElement; parent; parent = parent.parentElement) {
+      if (pinned.has(parent)) return false;
+    }
+    return true;
+  });
+}
+
+function elementsAlongTop(doc: Document): HTMLElement[] {
+  const view = doc.defaultView;
+  if (!view || typeof doc.elementsFromPoint !== 'function') return [];
+  const width = view.innerWidth || doc.documentElement.clientWidth || 0;
+  if (width <= 0) return [];
+  const hits: HTMLElement[] = [];
+  const xs = [12, width * 0.2, width * 0.4, width * 0.6, width * 0.8, Math.max(12, width - 12)];
+  for (const x of xs) {
+    let stack: Element[];
+    try {
+      stack = doc.elementsFromPoint(Math.min(Math.max(x, 0), Math.max(width - 1, 0)), 2);
+    } catch {
+      continue;
+    }
+    for (const node of stack) {
+      if (!(node instanceof HTMLElement)) continue;
+      if (node === doc.body || node === doc.documentElement) continue;
+      if (EXTENSION_HOSTS.has(node.localName)) continue;
+      hits.push(node);
+    }
+  }
+  return hits;
+}
+
+function outermostPinned(start: HTMLElement, doc: Document): HTMLElement | null {
+  let found: HTMLElement | null = null;
+  for (
+    let node: HTMLElement | null = start;
+    node && node !== doc.body && node !== doc.documentElement;
+    node = node.parentElement
+  ) {
+    if (EXTENSION_HOSTS.has(node.localName)) break;
+    if (offsetForElement(node, doc)) found = node;
+  }
+  return found;
+}
+
+function offsetForElement(element: HTMLElement, doc: Document): TopChromeOffset | null {
+  return measureChrome(element, doc)?.offset ?? null;
+}
+
+function measureChrome(
+  element: HTMLElement,
+  doc: Document,
+): { metrics: TopChromeMetrics; offset: TopChromeOffset } | null {
+  const view = doc.defaultView;
+  if (!view) return null;
+  try {
+    const metrics = metricsFor(element, view);
+    const offset = topChromeOffset(metrics);
+    if (!offset) return null;
+    return { metrics, offset };
+  } catch {
+    return null;
+  }
+}
+
+function offsetForHeldChrome(
+  element: HTMLElement,
+  doc: Document,
+  prior: SavedChromeStyle,
+): TopChromeOffset | null {
+  const view = doc.defaultView;
+  if (!view) return null;
+  try {
+    const metrics = metricsFor(element, view);
+    metrics.ours = false;
+    metrics.ancestorPinned = false;
+    metrics.topPx = prior.baseTopPx;
+    metrics.rectTop = prior.baseRectTop;
+    if (prior.filledViewport) metrics.rectHeight = metrics.viewportHeight;
+    else metrics.rectHeight = prior.baseRectHeight;
+    return topChromeOffset(metrics);
+  } catch {
+    return null;
+  }
+}
+
+function metricsFor(element: HTMLElement, view: Window): TopChromeMetrics {
+  const style = view.getComputedStyle(element);
+  const rect = element.getBoundingClientRect();
+  return {
+    ours: EXTENSION_HOSTS.has(element.localName),
+    ancestorPinned: false,
+    position: style.position ?? '',
+    topPx: lengthPx(style.top),
+    bottomPx: lengthPx(style.bottom),
+    rectTop: rect.top,
+    rectWidth: rect.width,
+    rectHeight: rect.height,
+    viewportWidth: view.innerWidth || 0,
+    viewportHeight: view.innerHeight || 0,
+    tag: element.localName,
+    role: element.getAttribute('role'),
+  };
+}
+
+function lengthPx(value: unknown): number | null {
+  if (typeof value !== 'string' || value.length === 0 || value === 'auto') return null;
+  const parsed = Number.parseFloat(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function rememberChrome(
+  saved: Map<HTMLElement, SavedChromeStyle>,
+  element: HTMLElement,
+  metrics: TopChromeMetrics | null,
+  offset: TopChromeOffset,
+): void {
+  const prior = saved.get(element);
+  if (!prior) {
+    saved.set(element, {
+      top: element.style.getPropertyValue('top'),
+      topPriority: element.style.getPropertyPriority('top'),
+      height: element.style.getPropertyValue('height'),
+      heightPriority: element.style.getPropertyPriority('height'),
+      heightTouched: offset.heightPx !== undefined,
+      baseTopPx: metrics?.topPx ?? 0,
+      baseRectTop: metrics?.rectTop ?? 0,
+      baseRectHeight: metrics?.rectHeight ?? 0,
+      filledViewport: offset.heightPx !== undefined,
+    });
+    return;
+  }
+  if (offset.heightPx === undefined || prior.heightTouched) return;
+  prior.height = element.style.getPropertyValue('height');
+  prior.heightPriority = element.style.getPropertyPriority('height');
+  prior.heightTouched = true;
+  prior.filledViewport = true;
+}
+
+function chromeOffsetApplied(element: HTMLElement, offset: TopChromeOffset): boolean {
+  if (element.style.getPropertyValue('top') !== `${String(offset.topPx)}px`) return false;
+  if (element.style.getPropertyPriority('top') !== 'important') return false;
+  if (offset.heightPx === undefined) return true;
+  return (
+    element.style.getPropertyValue('height') === `${String(offset.heightPx)}px` &&
+    element.style.getPropertyPriority('height') === 'important'
+  );
+}
+
+function writeChromeOffset(element: HTMLElement, offset: TopChromeOffset): void {
+  element.style.setProperty('top', `${String(offset.topPx)}px`, 'important');
+  if (offset.heightPx !== undefined) {
+    element.style.setProperty('height', `${String(offset.heightPx)}px`, 'important');
+  }
+}
+
+function restoreChrome(element: HTMLElement, prior: SavedChromeStyle): void {
+  writeStyleProperty(element, 'top', prior.top, prior.topPriority);
+  if (prior.heightTouched)
+    writeStyleProperty(element, 'height', prior.height, prior.heightPriority);
+}
+
+function writeStyleProperty(
+  element: HTMLElement,
+  name: 'top' | 'height',
+  value: string,
+  priority: string,
+): void {
+  if (!value) {
+    element.style.removeProperty(name);
+    return;
+  }
+  element.style.setProperty(name, value, priority);
+}
 
 function readPadding(root: HTMLElement): number {
   const value = root.ownerDocument.defaultView?.getComputedStyle(root).paddingTop ?? '';
