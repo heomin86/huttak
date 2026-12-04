@@ -114,7 +114,7 @@ export default defineContentScript({
         failed: t('naturalFailed'),
         changed: t('naturalChanged'),
       },
-      rewrite: async (text, signal) => {
+      rewrite: async (text, signal, publish) => {
         if (!__SAKUTTO_FAKE_ENGINE__) void requestEngineWarm();
         const settings = await loadSettings();
         return collectNaturalRewrite(
@@ -122,6 +122,7 @@ export default defineContentScript({
           text,
           signal,
           settings.glossary,
+          publish,
         );
       },
     });

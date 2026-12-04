@@ -12,7 +12,91 @@
       <input id="line-fresh" type="text" />
       <div id="editor" contenteditable="true"></div>
       <div id="editor-fresh" contenteditable="true"></div>
+      <div id="linked" contenteditable="true"></div>
       <button type="submit">보내기</button>
     </form>
+    <script>
+      // X's composer: a link is its own leaf. insertText does not fire
+      // beforeinput, so the editor inserts beside the link and copies it.
+      // A DOM write it did not agree to is put back. insertReplacementText
+      // across every leaf replaces the field once.
+      (function () {
+        const field = document.getElementById('linked');
+        if (!field) return;
+        const states = [];
+        let model = [];
+        let rendering = false;
+
+        const plain = () => model.map((leaf) => leaf.text).join('');
+        const render = () => {
+          rendering = true;
+          field.replaceChildren();
+          for (const leaf of model) {
+            if (leaf.kind === 'text') {
+              field.append(document.createTextNode(leaf.text));
+              continue;
+            }
+            const link = document.createElement('a');
+            link.href = leaf.href;
+            link.textContent = leaf.text;
+            field.append(link);
+          }
+          rendering = false;
+          states.push(field.textContent || '');
+        };
+
+        window.__linkComposer = {
+          states,
+          set(prefix, href, label, suffix) {
+            model = [
+              { kind: 'text', text: prefix },
+              { kind: 'link', href, text: label },
+              { kind: 'text', text: suffix },
+            ];
+            render();
+          },
+        };
+
+        const coversEveryLeaf = () => {
+          const selection = document.getSelection();
+          if (!selection || selection.rangeCount === 0 || selection.isCollapsed) return false;
+          if (!selection.anchorNode || selection.anchorNode.nodeType !== Node.TEXT_NODE)
+            return false;
+          if (!selection.focusNode || selection.focusNode.nodeType !== Node.TEXT_NODE) return false;
+          const selected = selection.toString();
+          return selected === plain() || selected === (field.textContent || '');
+        };
+
+        field.addEventListener('beforeinput', (event) => {
+          if (event.inputType !== 'insertReplacementText' || !coversEveryLeaf()) return;
+          event.preventDefault();
+          model = [{ kind: 'text', text: event.data || '' }];
+          render();
+        });
+
+        field.addEventListener('input', (event) => {
+          if (event.inputType !== 'insertText' || rendering) return;
+          const linkAt = model.findIndex((leaf) => leaf.kind === 'link');
+          const piece = { kind: 'text', text: event.data || '' };
+          if (linkAt === -1) model.push(piece);
+          else
+            model.splice(linkAt, 0, piece, {
+              kind: 'link',
+              href: 'https://t.co/S21uyfoFK4',
+              text: 'http://request.you',
+            });
+          render();
+        });
+
+        const observer = new MutationObserver(() => {
+          if (rendering) return;
+          const links = field.querySelectorAll('a').length;
+          const modelLinks = model.filter((leaf) => leaf.kind === 'link').length;
+          if ((field.textContent || '') === plain() && links === modelLinks) return;
+          render();
+        });
+        observer.observe(field, { childList: true, subtree: true, characterData: true });
+      })();
+    </script>
   </body>
 </html>

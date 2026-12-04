@@ -275,4 +275,60 @@ test.describe('Control+Enter in a page field', () => {
       }
     });
   }
+
+  test('replaces a linked composer once when the English streams, then again', async () => {
+    const page = await openFieldPage();
+    try {
+      const phrases = [
+        {
+          prefix: '다 오해는 아니구요 ㅋ ',
+          suffix: '지가 억울하다고 느끼면 이의신청 하시면 됩니다.',
+        },
+        {
+          prefix: '감사합니다 ',
+          suffix: '확인 부탁드립니다.',
+        },
+      ];
+      for (const phrase of phrases) {
+        const expected = await page.evaluate(({ prefix, suffix }) => {
+          const composer = (
+            window as unknown as {
+              __linkComposer: {
+                set: (prefix: string, href: string, label: string, suffix: string) => void;
+              };
+            }
+          ).__linkComposer;
+          composer.set(prefix, 'https://t.co/S21uyfoFK4', 'http://request.you', suffix);
+          const field = document.querySelector('#linked');
+          if (!(field instanceof HTMLElement)) throw new Error('missing linked composer');
+          const source = (field.innerText || field.textContent || '')
+            .replace(/\r\n?/g, '\n')
+            .replace(/[ \t]+/g, ' ')
+            .trim();
+          document.documentElement.setAttribute(
+            'data-bench-pace',
+            JSON.stringify({ ttfbMs: 15, msPerChar: 0, deltas: 4 }),
+          );
+          field.focus();
+          const event = new KeyboardEvent('keydown', {
+            bubbles: true,
+            cancelable: true,
+            key: 'Enter',
+            code: 'Enter',
+            ctrlKey: true,
+          });
+          field.dispatchEvent(event);
+          return { expected: `§en§${source}`, prevented: event.defaultPrevented };
+        }, phrase);
+        expect(expected.prevented).toBe(true);
+        await expect.poll(async () => fieldText(page, '#linked')).toBe(expected.expected);
+        const links = await page.evaluate(() => document.querySelectorAll('#linked a').length);
+        expect(links).toBe(0);
+        const text = await fieldText(page, '#linked');
+        expect(text.split('http://request.you').length).toBe(2);
+      }
+    } finally {
+      await page.close();
+    }
+  });
 });
