@@ -851,6 +851,9 @@ const EXTENSION_HOSTS = new Set([
   'sakutto-perf',
 ]);
 
+/** Semantic top chrome. A remount of one of these is worth measuring again. */
+const CHROME_SELECTOR = 'header, nav, [role="banner"], [role="navigation"], [role="menubar"]';
+
 interface SavedChromeStyle {
   top: string;
   topPriority: string;
@@ -869,34 +872,47 @@ interface SavedChromeStyle {
  * Moves top-pinned site chrome below the translate bar until `release`.
  * In-flow pages still use the document padding from `reservePage`. This only
  * catches boxes padding cannot move.
+ *
+ * The shift is an inline `top`. x.com remounts its menu and rewrites that
+ * style, so a one-time write slides back under the bar. While the bar is open,
+ * a rewrite on a box already held is put back, and a replaced menu is measured
+ * again. `release` stops watching and restores the inline values.
  */
 function holdTopChrome(doc: Document): () => void {
   const view = doc.defaultView;
   const saved = new Map<HTMLElement, SavedChromeStyle>();
   let disposed = false;
   let observer: MutationObserver | null = null;
+  let applying = false;
   let lastSweep = Number.NEGATIVE_INFINITY;
 
   const sync = (hitTest: boolean): void => {
-    if (disposed) return;
-    for (const element of pinnedTopChrome(doc, hitTest)) {
-      if (saved.has(element)) continue;
-      const measured = measureChrome(element, doc);
-      if (!measured) continue;
-      rememberChrome(saved, element, measured.metrics, measured.offset);
-      if (!chromeOffsetApplied(element, measured.offset)) {
-        writeChromeOffset(element, measured.offset);
+    if (disposed || applying) return;
+    applying = true;
+    try {
+      for (const element of pinnedTopChrome(doc, hitTest)) {
+        if (saved.has(element)) continue;
+        const measured = measureChrome(element, doc);
+        if (!measured) continue;
+        rememberChrome(saved, element, measured.metrics, measured.offset);
+        if (!chromeOffsetApplied(element, measured.offset)) {
+          writeChromeOffset(element, measured.offset);
+        }
       }
-    }
-    for (const [element, prior] of saved) {
-      if (!element.isConnected) {
-        saved.delete(element);
-        continue;
+      for (const [element, prior] of saved) {
+        if (!element.isConnected) {
+          // A recycled node must not keep the bar's offset on its next use.
+          restoreChrome(element, prior);
+          saved.delete(element);
+          continue;
+        }
+        const offset = offsetForHeldChrome(element, doc, prior);
+        if (!offset || chromeOffsetApplied(element, offset)) continue;
+        rememberChrome(saved, element, null, offset);
+        writeChromeOffset(element, offset);
       }
-      const offset = offsetForHeldChrome(element, doc, prior);
-      if (!offset || chromeOffsetApplied(element, offset)) continue;
-      rememberChrome(saved, element, null, offset);
-      writeChromeOffset(element, offset);
+    } finally {
+      applying = false;
     }
   };
 
@@ -908,10 +924,8 @@ function holdTopChrome(doc: Document): () => void {
     sync(hitTest);
   };
 
+  watchChrome();
   sync(true);
-  queueMicrotask(() => {
-    if (!disposed) armChromeObserver();
-  });
   const onResize = (): void => {
     schedule(true);
   };
@@ -934,30 +948,78 @@ function holdTopChrome(doc: Document): () => void {
     saved.clear();
   };
 
-  function armChromeObserver(): void {
-    observer?.disconnect();
-    observer = null;
+  function watchChrome(): void {
     if (disposed || typeof MutationObserver === 'undefined') return;
-    const elements = [...saved.keys()].filter((element) => element.isConnected);
-    if (elements.length === 0) return;
-    observer = new MutationObserver(() => {
+    const root = doc.documentElement;
+    if (!root) return;
+    // Watch the tree, not the shifted node. A remount is a new element, so an
+    // observer on the old header never sees the menu that replaced it.
+    observer = new MutationObserver((records) => {
       if (disposed) return;
-      sync(false);
-      armChromeObserver();
+      const change = classifyChromeMutation(records, saved);
+      if (!change.restyle && !change.rescan) return;
+      sync(change.hitTest);
     });
-    for (const element of elements) {
-      observer.observe(element, { attributes: true, attributeFilter: ['style'] });
+    observer.observe(root, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      attributeFilter: ['style'],
+    });
+  }
+}
+
+interface ChromeMutation {
+  /** Inline style changed on a box this bar is already holding down. */
+  restyle: boolean;
+  /** A menu node was added or removed, so the top edge has to be measured again. */
+  rescan: boolean;
+  /**
+   * The held node itself was removed. Its replacement may be a plain sticky div
+   * (x.com column tabs) that a semantic query will not find.
+   */
+  hitTest: boolean;
+}
+
+function classifyChromeMutation(
+  records: MutationRecord[],
+  saved: ReadonlyMap<HTMLElement, SavedChromeStyle>,
+): ChromeMutation {
+  let restyle = false;
+  let rescan = false;
+  let hitTest = false;
+  for (const record of records) {
+    if (record.type === 'attributes') {
+      if (record.target instanceof HTMLElement && saved.has(record.target)) restyle = true;
+      continue;
+    }
+    if (record.type !== 'childList') continue;
+    for (const node of record.removedNodes) {
+      if (!(node instanceof HTMLElement)) continue;
+      if (saved.has(node)) hitTest = true;
+      if (elementCarriesTopChrome(node)) rescan = true;
+    }
+    for (const node of record.addedNodes) {
+      if (!(node instanceof Element)) continue;
+      if (elementCarriesTopChrome(node)) rescan = true;
     }
   }
+  if (hitTest) rescan = true;
+  return { restyle, rescan, hitTest };
+}
+
+function elementCarriesTopChrome(node: Element): boolean {
+  if (EXTENSION_HOSTS.has(node.localName)) return false;
+  if (node.matches(CHROME_SELECTOR)) return true;
+  if (node.childElementCount === 0) return false;
+  return node.querySelector(CHROME_SELECTOR) !== null;
 }
 
 function pinnedTopChrome(doc: Document, hitTest: boolean): HTMLElement[] {
   const body = doc.body;
   if (!body) return [];
   const found = new Set<HTMLElement>();
-  for (const node of body.querySelectorAll<HTMLElement>(
-    'header, nav, [role="banner"], [role="navigation"], [role="menubar"]',
-  )) {
+  for (const node of body.querySelectorAll<HTMLElement>(CHROME_SELECTOR)) {
     found.add(node);
   }
   if (hitTest) {

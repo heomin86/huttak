@@ -298,6 +298,89 @@ describe('translate bar placement', () => {
     expect(tabs.style.getPropertyValue('top')).toBe('');
   });
 
+  it('keeps the shift after the site replaces or restyles the header', async () => {
+    const header = document.createElement('header');
+    header.setAttribute('role', 'banner');
+    const menu = document.createElement('div');
+    document.body.append(header, menu);
+    const box = {
+      position: 'fixed',
+      top: '0px',
+      bottom: 'auto',
+      rect: new DOMRect(0, 0, 720, 53),
+    };
+    const menuBox: ChromeBox = {
+      position: 'sticky',
+      top: '0px',
+      bottom: 'auto',
+      rect: new DOMRect(300, 0, 600, 53),
+    };
+    const boxes = new Map<HTMLElement, ChromeBox>([
+      [header, box],
+      [menu, menuBox],
+    ]);
+    restoreLayout = installChromeLayout(boxes);
+    const overlay = new PageOverlay(document, labels);
+    overlays.push(overlay);
+    const hit = { current: menu };
+    const originalFromPoint = document.elementsFromPoint?.bind(document) ?? null;
+    document.elementsFromPoint = () => [hit.current];
+
+    try {
+      show(overlay);
+      expect(header.style.getPropertyValue('top')).toBe(`${String(BAR_HEIGHT_PX)}px`);
+      expect(header.style.getPropertyPriority('top')).toBe('important');
+      expect(menu.style.getPropertyValue('top')).toBe(`${String(BAR_HEIGHT_PX)}px`);
+
+      // X rewrites the inline style on a later render. Nothing has scrolled.
+      await Promise.resolve();
+      header.setAttribute('style', 'top: 0px;');
+      await Promise.resolve();
+      expect(header.style.getPropertyValue('top')).toBe(`${String(BAR_HEIGHT_PX)}px`);
+      expect(header.style.getPropertyPriority('top')).toBe('important');
+
+      // X remounts the menu. The new node never received the first write.
+      const replacement = document.createElement('header');
+      replacement.setAttribute('role', 'banner');
+      boxes.set(replacement, box);
+      header.replaceWith(replacement);
+      await Promise.resolve();
+      expect(replacement.style.getPropertyValue('top')).toBe(`${String(BAR_HEIGHT_PX)}px`);
+      expect(replacement.style.getPropertyPriority('top')).toBe('important');
+
+      replacement.setAttribute('style', 'top: 0px;');
+      await Promise.resolve();
+      expect(replacement.style.getPropertyValue('top')).toBe(`${String(BAR_HEIGHT_PX)}px`);
+
+      // Column tabs are a plain sticky div. Replacing that node has to land
+      // under the bar too, not only a semantic header.
+      const nextMenu = document.createElement('div');
+      boxes.set(nextMenu, menuBox);
+      hit.current = nextMenu;
+      menu.replaceWith(nextMenu);
+      await Promise.resolve();
+      expect(nextMenu.style.getPropertyValue('top')).toBe(`${String(BAR_HEIGHT_PX)}px`);
+      expect(nextMenu.style.getPropertyPriority('top')).toBe('important');
+
+      overlay.hideBar();
+      expect(replacement.style.getPropertyValue('top')).toBe('');
+      expect(replacement.style.getPropertyPriority('top')).toBe('');
+      expect(nextMenu.style.getPropertyValue('top')).toBe('');
+
+      const later = document.createElement('header');
+      later.setAttribute('role', 'banner');
+      boxes.set(later, box);
+      replacement.replaceWith(later);
+      later.setAttribute('style', 'top: 0px;');
+      await Promise.resolve();
+      expect(later.style.getPropertyValue('top')).toBe('0px');
+      expect(later.style.getPropertyPriority('top')).toBe('');
+    } finally {
+      if (originalFromPoint) document.elementsFromPoint = originalFromPoint;
+      else Reflect.deleteProperty(document, 'elementsFromPoint');
+    }
+  });
+
   it('does not move an in-flow header or a small fixed control', () => {
     const header = document.createElement('header');
     const icon = document.createElement('button');
