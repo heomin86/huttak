@@ -195,7 +195,8 @@ function textNodesIn(root: Node): Text[] {
  * Anchors the range on the first and last text nodes. `selectNodeContents`
  * anchors on the element, which a rich editor cannot map across a link, so
  * the link stays and the English is inserted beside it. A range from the
- * first text node to the last one covers that link.
+ * first text node to the last one covers that link, including one that sits
+ * in a middle paragraph.
  */
 function textAnchoredContents(field: HTMLElement): Range {
   const range = field.ownerDocument.createRange();
@@ -222,10 +223,76 @@ function rememberWritten(draft: NaturalFieldDraft, field: HTMLElement, next: str
 }
 
 /**
+ * The range X actually replaces. A synthetic `insertReplacementText` has no
+ * target ranges unless the event is given them. The selection is not a
+ * substitute: across several paragraphs the editor then rewrites the first
+ * block and a truncated tail, and the link in the middle stays.
+ */
+function replacementEvent(range: Range, text: string): InputEvent {
+  const view = range.startContainer.ownerDocument?.defaultView;
+  const Ctor = view?.StaticRange;
+  let staticRange: StaticRange | null = null;
+  if (typeof Ctor === 'function') {
+    try {
+      staticRange = new Ctor({
+        startContainer: range.startContainer,
+        startOffset: range.startOffset,
+        endContainer: range.endContainer,
+        endOffset: range.endOffset,
+      });
+    } catch {
+      staticRange = null;
+    }
+  }
+  const fallback = {
+    startContainer: range.startContainer,
+    startOffset: range.startOffset,
+    endContainer: range.endContainer,
+    endOffset: range.endOffset,
+    collapsed: range.collapsed,
+  };
+  const init: InputEventInit = {
+    bubbles: true,
+    cancelable: true,
+    inputType: 'insertReplacementText',
+    data: text,
+  };
+  if (staticRange) init.targetRanges = [staticRange];
+  let event: InputEvent;
+  try {
+    event = new InputEvent('beforeinput', init);
+  } catch {
+    event = new InputEvent('beforeinput', {
+      bubbles: true,
+      cancelable: true,
+      inputType: 'insertReplacementText',
+      data: text,
+    });
+  }
+  let reported: readonly unknown[] = [];
+  try {
+    reported = typeof event.getTargetRanges === 'function' ? event.getTargetRanges() : [];
+  } catch {
+    // A host without target ranges leaves the list empty.
+  }
+  if (reported.length > 0) return event;
+  try {
+    Object.defineProperty(event, 'getTargetRanges', {
+      configurable: true,
+      value: () => [staticRange ?? fallback],
+    });
+  } catch {
+    // The host already exposes the ranges, or it refuses a new property.
+  }
+  return event;
+}
+
+/**
  * One replacement of `range` with `text`. Composers such as the X editor own
- * their DOM and accept `beforeinput` `insertReplacementText`. `execCommand`
- * `insertText` does not fire `beforeinput`; the editor then inserts the string
- * next to a link and leaves the Korean. That result is not a replacement.
+ * their DOM and accept `beforeinput` `insertReplacementText` for the event's
+ * target ranges. `execCommand` `insertText` does not fire `beforeinput`; the
+ * editor then inserts the string next to a link and leaves the Korean. That
+ * result is not a replacement.
  */
 function replaceRangeAsTyping(
   field: HTMLElement,
@@ -240,19 +307,25 @@ function replaceRangeAsTyping(
   selection.addRange(range);
   let handled: boolean;
   try {
-    handled = !field.dispatchEvent(
-      new InputEvent('beforeinput', {
-        bubbles: true,
-        cancelable: true,
-        inputType: 'insertReplacementText',
-        data: text,
-      }),
-    );
+    handled = !field.dispatchEvent(replacementEvent(range, text));
   } catch {
     handled = false;
   }
   if (handled) return fieldShows(plainText(field), expected);
   return insertAsTyping(field, text) && fieldShows(plainText(field), expected);
+}
+
+/**
+ * The field still holds this rewrite. A streamed piece can leave the English
+ * opening in place and the Korean, including the link, in the middle. That is
+ * still our draft: the next piece has to replace the whole field. Korean the
+ * reader typed after the rewrite started does not begin with that opening.
+ */
+function fieldStillRewritable(draft: NaturalFieldDraft, current: string, held: string): boolean {
+  if (fieldShows(current, held) || fieldShows(current, draft.raw)) return true;
+  const opening = draft.written?.split('\n', 1)[0] ?? '';
+  if (opening.length === 0) return false;
+  return current.startsWith(opening) && containsHangul(current);
 }
 
 /**
@@ -317,9 +390,10 @@ export function applyNaturalFieldResult(draft: NaturalFieldDraft, english: strin
 }
 
 /**
- * Replaces the whole source once. A link sitting between text nodes is part of
- * that range, so it is not left in place and copied for every streamed piece.
- * The piece replaces the Korean, or the piece written before it, never both.
+ * Replaces the whole source once. A link sitting between text nodes, including
+ * one in a later paragraph, is part of that range, so it is not left in place
+ * and copied for every streamed piece. The piece replaces the Korean, or the
+ * piece written before it, never both.
  */
 function writeContentEditable(draft: NaturalFieldDraft, next: string): boolean {
   const field = draft.field;
@@ -345,7 +419,7 @@ function writeContentEditable(draft: NaturalFieldDraft, next: string): boolean {
   }
 
   if (draft.written === next && fieldShows(current, next)) return true;
-  if (!fieldShows(current, held)) return false;
+  if (!fieldStillRewritable(draft, current, held)) return false;
   if (replaceRangeAsTyping(field, textAnchoredContents(field), next, next)) {
     rememberWritten(draft, field, next);
     return true;
