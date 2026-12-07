@@ -406,6 +406,52 @@ test.describe('Control+Enter in a page field', () => {
         expect(after.text.split('http://request.you').length).toBe(2);
         expect(after.text.split('\n').at(-1)).not.toBe('Your');
         expect(after.text.split('\n').at(-1)).not.toBe('당신의');
+        // One English blob only. A partial #36 replace leaves middle Hangul
+        // lines and never equals the full `§en§…` draft above.
+        expect(after.text.startsWith('§en§')).toBe(true);
+        expect(after.text.split('§en§').length).toBe(2);
+
+        // A second Control+Enter must not copy the URL or leave a link.
+        // With SAKUTTO_FAKE_ENGINE the English is `§en§` + the Korean draft, so
+        // Hangul remains and the chord may rewrite again; the golden is still
+        // one URL string and no <a>. The #36 path appended beside the link.
+        await page.evaluate(() => {
+          const field = document.querySelector('#linked');
+          if (!(field instanceof HTMLElement)) throw new Error('missing linked composer');
+          field.focus();
+          field.dispatchEvent(
+            new KeyboardEvent('keydown', {
+              bubbles: true,
+              cancelable: true,
+              key: 'Enter',
+              code: 'Enter',
+              ctrlKey: true,
+            }),
+          );
+        });
+        await expect
+          .poll(async () => {
+            return page.evaluate(() => {
+              const field = document.querySelector('#linked');
+              if (!(field instanceof HTMLElement)) {
+                return { text: '', links: -1, urls: -1 };
+              }
+              const text = (field.innerText || '').replace(/\n+$/g, '');
+              return {
+                text,
+                links: field.querySelectorAll('a').length,
+                urls: text.split('http://request.you').length - 1,
+              };
+            });
+          })
+          .toMatchObject({ links: 0, urls: 1 });
+        const afterSecond = await page.evaluate(() => {
+          const field = document.querySelector('#linked');
+          if (!(field instanceof HTMLElement)) throw new Error('missing linked composer');
+          return (field.innerText || '').replace(/\n+$/g, '');
+        });
+        expect(afterSecond.split('\n').at(-1)).not.toBe('Your');
+        expect(afterSecond.includes('http://request.you http://request.you')).toBe(false);
       }
     } finally {
       await page.close();
