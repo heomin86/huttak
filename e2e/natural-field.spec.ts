@@ -331,4 +331,84 @@ test.describe('Control+Enter in a page field', () => {
       await page.close();
     }
   });
+
+  test('replaces every line of a linked composer when the English streams, then again', async () => {
+    const page = await openFieldPage();
+    try {
+      const drafts = [
+        [
+          { text: '마케팅의 마법이야.' },
+          { before: '나 100달러 ', link: 'http://request.you', after: ' 결제했어.' },
+          { text: '아니 1000달러도 결제할것 같아.' },
+          { text: '당신의 제품은 그만한 가치가 있어.' },
+        ],
+        [
+          { text: '감사합니다.' },
+          { before: '확인 ', link: 'http://request.you', after: ' 부탁드립니다.' },
+          { text: '다시 보낼게요.' },
+          { text: '이 정도면 충분해요.' },
+        ],
+      ];
+      for (const blocks of drafts) {
+        const expected = await page.evaluate((blocks) => {
+          const composer = (
+            window as unknown as {
+              __linkComposer: {
+                setParagraphs: (
+                  blocks: Array<{ text?: string; before?: string; link?: string; after?: string }>,
+                ) => void;
+              };
+            }
+          ).__linkComposer;
+          composer.setParagraphs(blocks);
+          const field = document.querySelector('#linked');
+          if (!(field instanceof HTMLElement)) throw new Error('missing linked composer');
+          const source = (field.innerText || field.textContent || '')
+            .replace(/\r\n?/g, '\n')
+            .replace(/[ \t]+/g, ' ')
+            .replace(/\n+$/g, '')
+            .trim();
+          document.documentElement.setAttribute(
+            'data-bench-pace',
+            JSON.stringify({ ttfbMs: 15, msPerChar: 0, deltas: 4 }),
+          );
+          field.focus();
+          const event = new KeyboardEvent('keydown', {
+            bubbles: true,
+            cancelable: true,
+            key: 'Enter',
+            code: 'Enter',
+            ctrlKey: true,
+          });
+          field.dispatchEvent(event);
+          return { expected: `§en§${source}`, prevented: event.defaultPrevented };
+        }, blocks);
+        expect(expected.prevented).toBe(true);
+        await expect
+          .poll(async () => {
+            const text = await page.evaluate(() => {
+              const field = document.querySelector('#linked');
+              if (!(field instanceof HTMLElement)) return '';
+              return (field.innerText || '').replace(/\n+$/g, '');
+            });
+            return text;
+          })
+          .toBe(expected.expected);
+        const after = await page.evaluate(() => {
+          const field = document.querySelector('#linked');
+          if (!(field instanceof HTMLElement)) throw new Error('missing linked composer');
+          return {
+            text: (field.innerText || '').replace(/\n+$/g, ''),
+            links: field.querySelectorAll('a').length,
+          };
+        });
+        expect(after.links).toBe(0);
+        expect(after.text.split('http://request.you').length).toBe(2);
+        expect(after.text.split('\n').at(-1)).not.toBe('Your');
+        expect(after.text.split('\n').at(-1)).not.toBe('당신의');
+      }
+    } finally {
+      await page.close();
+    }
+  });
 });

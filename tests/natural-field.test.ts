@@ -293,6 +293,273 @@ describe('Control+Enter in a composer that splits text around a link', () => {
   });
 });
 
+const PARAGRAPH_ENGLISH = [
+  "That's the magic of marketing.",
+  'I paid 100 dollars.',
+  'I think I will pay 1000 dollars too.',
+  'Your product is worth that.',
+].join('\n');
+
+const PARAGRAPH_ENGLISH_AGAIN = [
+  'Thank you.',
+  'Please check this.',
+  'I can send it again.',
+  'Your note is enough.',
+].join('\n');
+
+type ParagraphLeaf = { kind: 'text'; text: string } | { kind: 'link'; href: string; text: string };
+type ParagraphBlock = ParagraphLeaf[];
+
+/**
+ * X's composer as several paragraph blocks. A URL is its own link between text
+ * nodes. `insertReplacementText` whose target ranges do not cover every text
+ * node, including the one inside the link, only replaces the first block and
+ * the first word of the last line. The middle stays Korean and the tail is cut
+ * (`Your`). A collapsed range appends beside the link and copies it. A direct
+ * DOM write is put back. One target range from the first text node through the
+ * last replaces the field.
+ */
+function installParagraphLinkEditor(field: HTMLElement): {
+  states: string[];
+  setLines: (blocks: ParagraphBlock[]) => void;
+  stop: () => void;
+} {
+  const href = 'https://t.co/S21uyfoFK4';
+  let blocks: ParagraphBlock[] = [];
+  let rendering = false;
+  const states: string[] = [];
+  const original = document.execCommand;
+
+  const plain = (): string =>
+    blocks.map((block) => block.map((leaf) => leaf.text).join('')).join('\n');
+
+  const render = (): void => {
+    rendering = true;
+    field.replaceChildren();
+    for (const block of blocks) {
+      const row = document.createElement('div');
+      for (const leaf of block) {
+        if (leaf.kind === 'text') {
+          if (leaf.text.length > 0) row.append(document.createTextNode(leaf.text));
+          continue;
+        }
+        const link = document.createElement('a');
+        link.href = leaf.href;
+        link.textContent = leaf.text;
+        row.append(link);
+      }
+      field.append(row);
+    }
+    rendering = false;
+    states.push(field.innerText);
+  };
+
+  const textNodes = (): Text[] => {
+    const nodes: Text[] = [];
+    const visit = (node: Node): void => {
+      if (node.nodeType === Node.TEXT_NODE) {
+        const text = node as Text;
+        if (text.data.length > 0) nodes.push(text);
+        return;
+      }
+      for (const child of node.childNodes) visit(child);
+    };
+    visit(field);
+    return nodes;
+  };
+
+  const targetRangesOf = (
+    event: Event,
+  ): Array<{
+    startContainer: Node;
+    startOffset: number;
+    endContainer: Node;
+    endOffset: number;
+    collapsed?: boolean;
+  }> => {
+    if (!(event instanceof InputEvent)) return [];
+    const read = (event as InputEvent & { getTargetRanges?: () => StaticRange[] }).getTargetRanges;
+    if (typeof read !== 'function') return [];
+    try {
+      return read.call(event);
+    } catch {
+      return [];
+    }
+  };
+
+  const coversField = (
+    ranges: Array<{
+      startContainer: Node;
+      startOffset: number;
+      endContainer: Node;
+      endOffset: number;
+    }>,
+  ): boolean => {
+    if (ranges.length !== 1) return false;
+    const range = ranges[0];
+    const nodes = textNodes();
+    const first = nodes[0];
+    const last = nodes[nodes.length - 1];
+    if (!range || !first || !last) return false;
+    return (
+      range.startContainer === first &&
+      range.startOffset === 0 &&
+      range.endContainer === last &&
+      range.endOffset === last.data.length
+    );
+  };
+
+  const partialReplace = (data: string): void => {
+    const lines = data.split('\n');
+    const prefix = lines[0] ?? '';
+    const tail = (lines[lines.length - 1] ?? '').match(/\S+/u)?.[0] ?? '';
+    if (blocks.length === 0) return;
+    blocks[0] = [{ kind: 'text', text: prefix }];
+    if (blocks.length > 1) blocks[blocks.length - 1] = [{ kind: 'text', text: tail }];
+  };
+
+  const appendBesideLink = (data: string): void => {
+    const block = blocks.find((item) => item.some((leaf) => leaf.kind === 'link'));
+    const linkAt = block?.findIndex((leaf) => leaf.kind === 'link') ?? -1;
+    if (!block || linkAt < 0) {
+      blocks.push([{ kind: 'text', text: data }]);
+      return;
+    }
+    block.splice(
+      linkAt,
+      0,
+      { kind: 'text', text: data },
+      { kind: 'link', href, text: 'http://request.you' },
+    );
+  };
+
+  field.addEventListener('beforeinput', (event) => {
+    if (!(event instanceof InputEvent) || event.inputType !== 'insertReplacementText') return;
+    const ranges = targetRangesOf(event);
+    event.preventDefault();
+    if (coversField(ranges)) {
+      blocks = (event.data ?? '').split('\n').map((line) => [{ kind: 'text', text: line }]);
+      render();
+      return;
+    }
+    if (ranges.length === 1 && ranges[0]?.collapsed === true) appendBesideLink(event.data ?? '');
+    else partialReplace(event.data ?? '');
+    render();
+  });
+
+  document.execCommand = ((command: string, showUI?: boolean, value?: string): boolean => {
+    if (command === 'insertText' && typeof value === 'string') {
+      appendBesideLink(value);
+      render();
+      return true;
+    }
+    return typeof original === 'function' ? original.call(document, command, showUI, value) : false;
+  }) as typeof document.execCommand;
+
+  const observer = new MutationObserver(() => {
+    if (rendering) return;
+    const links = field.querySelectorAll('a').length;
+    const modelLinks = blocks.flat().filter((leaf) => leaf.kind === 'link').length;
+    if (field.innerText === plain() && links === modelLinks) return;
+    render();
+  });
+  observer.observe(field, { childList: true, subtree: true, characterData: true });
+
+  return {
+    states,
+    setLines: (next) => {
+      blocks = next.map((block) => block.map((leaf) => ({ ...leaf })));
+      render();
+    },
+    stop: () => {
+      observer.disconnect();
+      document.execCommand = original;
+    },
+  };
+}
+
+describe('Control+Enter in a multi-paragraph composer with a link', () => {
+  it('replaces every line when the English streams, then does not duplicate it', async () => {
+    document.body.innerHTML = '<div id="editor" contenteditable="true"></div>';
+    const editor = document.querySelector('div')!;
+    const rich = installParagraphLinkEditor(editor);
+    const stream = (full: string, publish?: (piece: string) => void): void => {
+      const lines = full.split('\n');
+      publish?.(lines[0] ?? '');
+      publish?.(full);
+    };
+    const stop = installNaturalFieldShortcut(document, {
+      labels,
+      rewrite: (text, _signal, publish?: (piece: string) => void) => {
+        const full = text.includes('감사합니다') ? PARAGRAPH_ENGLISH_AGAIN : PARAGRAPH_ENGLISH;
+        stream(full, publish);
+        return Promise.resolve(full);
+      },
+    });
+
+    try {
+      rich.setLines([
+        [{ kind: 'text', text: '마케팅의 마법이야.' }],
+        [
+          { kind: 'text', text: '나 100달러 ' },
+          { kind: 'link', href: 'https://t.co/S21uyfoFK4', text: 'http://request.you' },
+          { kind: 'text', text: ' 결제했어.' },
+        ],
+        [{ kind: 'text', text: '아니 1000달러도 결제할것 같아.' }],
+        [{ kind: 'text', text: '당신의 제품은 그만한 가치가 있어.' }],
+      ]);
+      editor.focus();
+      const first = press(editor, { key: 'Enter', code: 'Enter', ctrlKey: true });
+      expect(first.defaultPrevented).toBe(true);
+      await Promise.resolve();
+      await Promise.resolve();
+
+      // A partial replace leaves the English opening, the Korean around the
+      // link, and a tail cut to "Your".
+      expect(editor.innerText).toBe(PARAGRAPH_ENGLISH);
+      expect(editor.querySelectorAll('a')).toHaveLength(0);
+      expect(editor.innerText.includes('나 100달러')).toBe(false);
+      expect(editor.innerText.includes('아니 1000달러도 결제할것 같아.')).toBe(false);
+      expect(editor.innerText.split('\n').at(-1)).not.toBe('Your');
+      expect(editor.innerText.split("That's the magic of marketing.").length).toBe(2);
+      expect(rich.states.at(-1)).toBe(PARAGRAPH_ENGLISH);
+
+      const second = press(editor, { key: 'Enter', code: 'Enter', ctrlKey: true });
+      expect(second.defaultPrevented).toBe(false);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(editor.innerText).toBe(PARAGRAPH_ENGLISH);
+      expect(editor.querySelectorAll('a')).toHaveLength(0);
+
+      rich.setLines([
+        [{ kind: 'text', text: '감사합니다.' }],
+        [
+          { kind: 'text', text: '확인 ' },
+          { kind: 'link', href: 'https://t.co/S21uyfoFK4', text: 'http://request.you' },
+          { kind: 'text', text: '부탁드립니다.' },
+        ],
+        [{ kind: 'text', text: '다시 보낼게요.' }],
+        [{ kind: 'text', text: '이 정도면 충분해요.' }],
+      ]);
+      editor.focus();
+      const again = press(editor, { key: 'Enter', code: 'Enter', ctrlKey: true });
+      expect(again.defaultPrevented).toBe(true);
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(editor.innerText).toBe(PARAGRAPH_ENGLISH_AGAIN);
+      expect(editor.querySelectorAll('a')).toHaveLength(0);
+      expect(editor.innerText.includes('감사합니다')).toBe(false);
+      expect(editor.innerText.includes("That's the magic of marketing.")).toBe(false);
+      expect(editor.innerText.split('Your note is enough.').length).toBe(2);
+      expect(editor.innerText.split('http://request.you').length).toBe(1);
+    } finally {
+      stop();
+      rich.stop();
+    }
+  });
+});
+
 describe('Control+Enter on a web page', () => {
   it('rewrites Korean and ignores Command+Enter and English', async () => {
     document.body.innerHTML = '<textarea></textarea>';

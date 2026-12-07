@@ -20,12 +20,109 @@
       // beforeinput, so the editor inserts beside the link and copies it.
       // A DOM write it did not agree to is put back. insertReplacementText
       // across every leaf replaces the field once.
+      //
+      // Several paragraphs are stricter. The link sits between text nodes in
+      // a middle line. A replacement whose target ranges do not cover every
+      // text node only rewrites the first line and the first word of the
+      // last line, so the Korean in the middle stays and the tail is cut.
+      // A collapsed range appends beside the link and copies it.
       (function () {
         const field = document.getElementById('linked');
         if (!field) return;
         const states = [];
         let model = [];
+        let paragraphs = null;
         let rendering = false;
+
+        const paragraphPlain = () =>
+          (paragraphs || []).map((block) => block.map((leaf) => leaf.text).join('')).join('\n');
+
+        const renderParagraphs = () => {
+          rendering = true;
+          field.replaceChildren();
+          for (const block of paragraphs || []) {
+            const row = document.createElement('div');
+            for (const leaf of block) {
+              if (leaf.kind === 'text') {
+                if (leaf.text) row.append(document.createTextNode(leaf.text));
+                continue;
+              }
+              const link = document.createElement('a');
+              link.href = leaf.href;
+              link.textContent = leaf.text;
+              row.append(link);
+            }
+            field.append(row);
+          }
+          rendering = false;
+          states.push(field.innerText);
+        };
+
+        const textNodes = () => {
+          const nodes = [];
+          const visit = (node) => {
+            if (node.nodeType === Node.TEXT_NODE) {
+              if (node.data.length > 0) nodes.push(node);
+              return;
+            }
+            for (const child of node.childNodes) visit(child);
+          };
+          visit(field);
+          return nodes;
+        };
+
+        const targetRangesOf = (event) => {
+          if (typeof event.getTargetRanges !== 'function') return [];
+          try {
+            return event.getTargetRanges();
+          } catch {
+            return [];
+          }
+        };
+
+        const coversParagraphs = (ranges) => {
+          if (!ranges || ranges.length !== 1) return false;
+          const range = ranges[0];
+          const nodes = textNodes();
+          const first = nodes[0];
+          const last = nodes[nodes.length - 1];
+          if (!range || !first || !last) return false;
+          return (
+            range.startContainer === first &&
+            range.startOffset === 0 &&
+            range.endContainer === last &&
+            range.endOffset === last.data.length
+          );
+        };
+
+        const partialParagraphs = (data) => {
+          const lines = String(data).split('\n');
+          const prefix = lines[0] || '';
+          const tail = ((lines[lines.length - 1] || '').match(/\S+/) || [''])[0];
+          if (!paragraphs || paragraphs.length === 0) return;
+          paragraphs[0] = [{ kind: 'text', text: prefix }];
+          if (paragraphs.length > 1) {
+            paragraphs[paragraphs.length - 1] = [{ kind: 'text', text: tail }];
+          }
+        };
+
+        const appendBesideParagraphLink = (data) => {
+          const block = (paragraphs || []).find((item) =>
+            item.some((leaf) => leaf.kind === 'link'),
+          );
+          const linkAt = block ? block.findIndex((leaf) => leaf.kind === 'link') : -1;
+          if (!block || linkAt < 0) {
+            paragraphs = paragraphs || [];
+            paragraphs.push([{ kind: 'text', text: data }]);
+            return;
+          }
+          block.splice(
+            linkAt,
+            0,
+            { kind: 'text', text: data },
+            { kind: 'link', href: 'https://t.co/S21uyfoFK4', text: 'http://request.you' },
+          );
+        };
 
         const plain = () => model.map((leaf) => leaf.text).join('');
         const render = () => {
@@ -48,12 +145,27 @@
         window.__linkComposer = {
           states,
           set(prefix, href, label, suffix) {
+            paragraphs = null;
             model = [
               { kind: 'text', text: prefix },
               { kind: 'link', href, text: label },
               { kind: 'text', text: suffix },
             ];
             render();
+          },
+          setParagraphs(blocks) {
+            model = [];
+            paragraphs = blocks.map((block) => {
+              if (block.link) {
+                return [
+                  { kind: 'text', text: block.before || '' },
+                  { kind: 'link', href: block.href || 'https://t.co/S21uyfoFK4', text: block.link },
+                  { kind: 'text', text: block.after || '' },
+                ];
+              }
+              return [{ kind: 'text', text: block.text || '' }];
+            });
+            renderParagraphs();
           },
         };
 
@@ -68,6 +180,25 @@
         };
 
         field.addEventListener('beforeinput', (event) => {
+          if (paragraphs) {
+            if (event.inputType !== 'insertReplacementText') return;
+            const ranges = targetRangesOf(event);
+            event.preventDefault();
+            if (coversParagraphs(ranges)) {
+              paragraphs = String(event.data || '')
+                .split('\n')
+                .map((line) => [{ kind: 'text', text: line }]);
+              renderParagraphs();
+              return;
+            }
+            if (ranges.length === 1 && ranges[0] && ranges[0].collapsed) {
+              appendBesideParagraphLink(event.data || '');
+            } else {
+              partialParagraphs(event.data || '');
+            }
+            renderParagraphs();
+            return;
+          }
           if (event.inputType !== 'insertReplacementText' || !coversEveryLeaf()) return;
           event.preventDefault();
           model = [{ kind: 'text', text: event.data || '' }];
@@ -75,7 +206,7 @@
         });
 
         field.addEventListener('input', (event) => {
-          if (event.inputType !== 'insertText' || rendering) return;
+          if (paragraphs || event.inputType !== 'insertText' || rendering) return;
           const linkAt = model.findIndex((leaf) => leaf.kind === 'link');
           const piece = { kind: 'text', text: event.data || '' };
           if (linkAt === -1) model.push(piece);
@@ -91,6 +222,13 @@
         const observer = new MutationObserver(() => {
           if (rendering) return;
           const links = field.querySelectorAll('a').length;
+          if (paragraphs) {
+            const modelLinks = paragraphs.flat().filter((leaf) => leaf.kind === 'link').length;
+            const shown = field.innerText.replace(/\n+$/, '');
+            if (shown === paragraphPlain().replace(/\n+$/, '') && links === modelLinks) return;
+            renderParagraphs();
+            return;
+          }
           const modelLinks = model.filter((leaf) => leaf.kind === 'link').length;
           if ((field.textContent || '') === plain() && links === modelLinks) return;
           render();
