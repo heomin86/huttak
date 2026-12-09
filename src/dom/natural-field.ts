@@ -290,9 +290,15 @@ function replacementEvent(range: Range, text: string): InputEvent {
 /**
  * One replacement of `range` with `text`. Composers such as the X editor own
  * their DOM and accept `beforeinput` `insertReplacementText` for the event's
- * target ranges. `execCommand` `insertText` does not fire `beforeinput`; the
- * editor then inserts the string next to a link and leaves the Korean. That
- * result is not a replacement.
+ * target ranges. Lexical reads the DOM selection when that event arrives and
+ * applies the ranges only while the caret is collapsed. Selecting `range`
+ * first makes the selection span every block, the ranges are ignored, and the
+ * editor rewrites the first line and the first word of the last line. The
+ * caret is left collapsed for that event. An editor that instead requires the
+ * selection to cover the text, and did not handle the collapsed event, gets
+ * the range selected afterwards. `execCommand` `insertText` does not fire
+ * `beforeinput`; the editor then inserts the string next to a link and leaves
+ * the Korean. That result is not a replacement.
  */
 function replaceRangeAsTyping(
   field: HTMLElement,
@@ -303,15 +309,30 @@ function replaceRangeAsTyping(
   const doc = field.ownerDocument;
   const selection = doc.getSelection();
   if (!selection || focusedEditableField(doc.activeElement) !== field) return false;
-  selection.removeAllRanges();
-  selection.addRange(range);
-  let handled: boolean;
-  try {
-    handled = !field.dispatchEvent(replacementEvent(range, text));
-  } catch {
-    handled = false;
-  }
-  if (handled) return fieldShows(plainText(field), expected);
+
+  const dispatch = (collapse: boolean): { handled: boolean; shown: boolean } => {
+    const live = range.cloneRange();
+    if (collapse) live.collapse(false);
+    selection.removeAllRanges();
+    selection.addRange(live);
+    let handled: boolean;
+    try {
+      handled = !field.dispatchEvent(replacementEvent(range, text));
+    } catch {
+      handled = false;
+    }
+    return { handled, shown: fieldShows(plainText(field), expected) };
+  };
+
+  const collapsed = dispatch(true);
+  if (collapsed.shown) return true;
+  // The editor took the event and wrote something else. Selecting the range
+  // and inserting again would edit that result a second time.
+  if (collapsed.handled) return false;
+
+  const selected = dispatch(false);
+  if (selected.shown) return true;
+  if (selected.handled) return false;
   return insertAsTyping(field, text) && fieldShows(plainText(field), expected);
 }
 
