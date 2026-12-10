@@ -312,12 +312,13 @@ type ParagraphBlock = ParagraphLeaf[];
 
 /**
  * X's composer as several paragraph blocks. A URL is its own link between text
- * nodes. `insertReplacementText` whose target ranges do not cover every text
- * node, including the one inside the link, only replaces the first block and
- * the first word of the last line. The middle stays Korean and the tail is cut
- * (`Your`). A collapsed range appends beside the link and copies it. A direct
- * DOM write is put back. One target range from the first text node through the
- * last replaces the field.
+ * nodes. Lexical applies that range only while the DOM selection is still a
+ * caret. A selection that already spans the blocks is what the editor keeps:
+ * the target ranges are ignored, the first block and the first word of the
+ * last line change, and the Korean around the link stays. A collapsed target
+ * range appends beside the link and copies it. A direct DOM write is put back.
+ * One target range from the first text node through the last, dispatched while
+ * the caret is collapsed, replaces the field.
  */
 function installParagraphLinkEditor(field: HTMLElement): {
   states: string[];
@@ -436,8 +437,13 @@ function installParagraphLinkEditor(field: HTMLElement): {
   field.addEventListener('beforeinput', (event) => {
     if (!(event instanceof InputEvent) || event.inputType !== 'insertReplacementText') return;
     const ranges = targetRangesOf(event);
+    const selection = field.ownerDocument.getSelection();
     event.preventDefault();
-    if (coversField(ranges)) {
+    // Lexical builds its selection from the DOM on beforeinput, and applies
+    // getTargetRanges() only while that selection is collapsed. A selection
+    // that already spans the blocks is kept, the ranges are ignored, and the
+    // edit becomes the first line plus the first word of the last line.
+    if (selection?.isCollapsed === true && coversField(ranges)) {
       blocks = (event.data ?? '').split('\n').map((line) => [{ kind: 'text', text: line }]);
       render();
       return;

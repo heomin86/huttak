@@ -21,11 +21,12 @@
       // A DOM write it did not agree to is put back. insertReplacementText
       // across every leaf replaces the field once.
       //
-      // Several paragraphs are stricter. The link sits between text nodes in
-      // a middle line. A replacement whose target ranges do not cover every
-      // text node only rewrites the first line and the first word of the
-      // last line, so the Korean in the middle stays and the tail is cut.
-      // A collapsed range appends beside the link and copies it.
+      // Several paragraphs are stricter. Lexical applies the target range
+      // only while the caret is collapsed. A selection that already spans
+      // the blocks ignores that range and rewrites the first line and the
+      // first word of the last line, so the Korean in the middle stays and
+      // the tail is cut. A collapsed range appends beside the link and
+      // copies it.
       (function () {
         const field = document.getElementById('linked');
         if (!field) return;
@@ -183,8 +184,12 @@
           if (paragraphs) {
             if (event.inputType !== 'insertReplacementText') return;
             const ranges = targetRangesOf(event);
+            const selection = document.getSelection();
             event.preventDefault();
-            if (coversParagraphs(ranges)) {
+            // Lexical applies getTargetRanges() only while the DOM selection
+            // is a caret. A selection that already spans the blocks is kept
+            // and the ranges are ignored, so the middle line stays Korean.
+            if (selection && selection.isCollapsed && coversParagraphs(ranges)) {
               paragraphs = String(event.data || '')
                 .split('\n')
                 .map((line) => [{ kind: 'text', text: line }]);
