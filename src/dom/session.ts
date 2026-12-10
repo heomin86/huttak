@@ -35,6 +35,7 @@ import {
   isTranslationExcluded,
   isTypedTextSelection,
 } from './blocks';
+import { FrameWindowListener } from './frame-windows';
 import type { OverlayLabels } from './overlay';
 import { PageOverlay, PAGE_STYLE_ELEMENT_ID } from './overlay';
 import { assessTranslation, stripPlaceholderTokens } from './placeholders';
@@ -219,7 +220,9 @@ export class PageSession {
   private readonly onSitePatch: PageSessionOptions['onSitePatch'];
   private readonly onGrantSite: PageSessionOptions['onGrantSite'];
   private readonly selectionKey: (event: KeyboardEvent) => boolean;
-  private readonly keyWindows = new Set<Window>();
+  private readonly keyWindows = new FrameWindowListener('keydown', (event) => {
+    this.onKeyDown(event);
+  });
   private grantPending = false;
   private eagerOnce = true;
   private lastRateAt = 0;
@@ -845,7 +848,7 @@ export class PageSession {
     this.doc.removeEventListener('visibilitychange', this.onVisibility);
     this.doc.removeEventListener('scroll', this.onScroll, { capture: true });
     this.doc.defaultView?.removeEventListener('scroll', this.onScroll);
-    this.unbindKeys();
+    this.keyWindows.clear();
     this.doc.defaultView?.removeEventListener('pagehide', this.onPageHide);
     this.doc.defaultView?.removeEventListener('beforeunload', this.onPageHide);
     this.doc.defaultView?.removeEventListener('popstate', this.onPopState);
@@ -2048,34 +2051,12 @@ export class PageSession {
       }
     }
 
-    this.bindKeys();
+    this.keyWindows.sync(documents);
     for (const document of documents) this.bindPointerRoot(document);
     for (const document of documents) {
       for (const shadow of collectShadowRoots(document)) this.bindPointerRoot(shadow);
     }
     this.watchFrames();
-  }
-
-  private bindKeys(): void {
-    const live = new Set<Window>();
-    for (const document of collectDocuments(this.doc)) {
-      const view = document.defaultView;
-      if (!view) continue;
-      live.add(view);
-      if (this.keyWindows.has(view)) continue;
-      view.addEventListener('keydown', this.onKeyDown, true);
-      this.keyWindows.add(view);
-    }
-    for (const view of this.keyWindows) {
-      if (live.has(view)) continue;
-      view.removeEventListener('keydown', this.onKeyDown, true);
-      this.keyWindows.delete(view);
-    }
-  }
-
-  private unbindKeys(): void {
-    for (const view of this.keyWindows) view.removeEventListener('keydown', this.onKeyDown, true);
-    this.keyWindows.clear();
   }
 
   private invalidatePaints(): void {
