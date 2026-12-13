@@ -125,4 +125,18 @@ describe('PFML3 prompt', () => {
     expect(cleanModelOutput(' こんにちは <|plamo:tag|>')).toBe('こんにちは');
     expect(cleanModelOutput('Hello<|plamo:bos|>')).toBe('Hello');
   });
+
+  it('keeps a translation that starts with a stop token', () => {
+    expect(cleanModelOutput('<|plamo:tag|>안녕하세요')).toBe('안녕하세요');
+    expect(cleanModelOutput('  <|plamo:bos|><|plamo:tag|>Hello')).toBe('Hello');
+    expect(cleanModelOutput('<|plamo:tag|>')).toBe('');
+  });
+
+  it('keeps every packed line when each one is prefixed with a stop token', () => {
+    expect(
+      cleanModelOutput(
+        '<|plamo:tag|>サインイン\n<|plamo:tag|>設定\nもっと見る<|plamo:tag|>trailing junk',
+      ),
+    ).toBe('サインイン\n設定\nもっと見る');
+  });
 });

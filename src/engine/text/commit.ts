@@ -1,3 +1,5 @@
+import { cleanModelOutput } from '../prompt/pfml3';
+
 const REPEAT_CHARS = 24;
 
 /**
@@ -34,11 +36,13 @@ export function dropRetranslation(_source: string, output: string): string {
  * except when it is a strict prefix of the streamed text: that is the tail a
  * token limit or a short buffer dropped, and the stream still has those
  * characters. A stream that is longer only because it repeated the translation
- * is cut first, so the repeat does not win over `final`.
+ * is cut first, so the repeat does not win over `final`. Stop tokens are
+ * removed from both sides before that comparison, so a leaked `<|plamo:tag|>`
+ * is not kept as if it were the missing tail.
  */
 export function commitPiece(source: string, streamed: string, finalText: string): string {
-  const cutStream = dropRetranslation(source, streamed).trim();
-  const cutFinal = dropRetranslation(source, finalText).trim();
+  const cutStream = dropRetranslation(source, cleanModelOutput(streamed)).trim();
+  const cutFinal = dropRetranslation(source, cleanModelOutput(finalText)).trim();
   if (cutFinal.length > 0 && cutStream.startsWith(cutFinal) && cutStream.length > cutFinal.length) {
     return cutStream;
   }
