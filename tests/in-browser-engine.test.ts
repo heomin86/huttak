@@ -372,6 +372,48 @@ describe('InBrowserEngine', () => {
     ]);
   });
 
+  it('translates a packed batch once when every line starts with a stop token', async () => {
+    const runtime = new FakeRuntime((prompt) => {
+      if (prompt.includes('Sign in\nSettings')) {
+        return '<|plamo:tag|>サインイン\n<|plamo:tag|>設定\nもっと見る<|plamo:tag|>';
+      }
+      return 'retried';
+    });
+    const engine = new InBrowserEngine(runtime);
+
+    const chunks = await collectChunks(
+      engine.translate(
+        [
+          { id: 'a', text: 'Sign in' },
+          { id: 'b', text: 'Settings' },
+          { id: 'c', text: 'Learn more' },
+        ],
+        options(),
+      ),
+    );
+
+    // A leading stop token used to wipe the packed answer, so the three short lines were
+    // translated again one by one and a line already on screen could be replaced by its source.
+    expect(runtime.requests).toHaveLength(1);
+    expect(finalChunks(chunks)).toEqual([
+      { id: 'a', final: 'サインイン', engine: 'plamo' },
+      { id: 'b', final: '設定', engine: 'plamo' },
+      { id: 'c', final: 'もっと見る', engine: 'plamo' },
+    ]);
+  });
+
+  it('keeps a single translation that begins with the stop token', async () => {
+    const runtime = new FakeRuntime(() => '<|plamo:tag|>안녕하세요');
+    const engine = new InBrowserEngine(runtime);
+
+    const chunks = await collectChunks(
+      engine.translate([{ id: 'a', text: 'Hello.' }], options({ tgt: 'ko', src: 'en' })),
+    );
+
+    expect(runtime.requests).toHaveLength(1);
+    expect(finalChunks(chunks)).toEqual([{ id: 'a', final: '안녕하세요', engine: 'plamo' }]);
+  });
+
   it('puts the source back on a shown line whose retry comes back empty', async () => {
     const runtime = new FakeRuntime((prompt) => {
       if (prompt.includes('Sign in\nSettings')) return '設定';

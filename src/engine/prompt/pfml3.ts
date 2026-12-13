@@ -109,11 +109,39 @@ export function buildTranslationPrompt(input: PromptInput): string {
   return `${prompt}${PFML3.msg}`;
 }
 
-export function cleanModelOutput(value: string): string {
+const STOP_MARKERS = [PFML3.tag, BOS_TOKEN] as const;
+
+/**
+ * Drops stop tokens the model emitted before the line. A marker at index 0 used to be
+ * treated as the end of the answer, so `<|plamo:tag|>안녕하세요` became an empty string and
+ * a packed page batch lost every line after the same prefix.
+ */
+function withoutLeadingStop(value: string): string {
   let output = value;
-  for (const marker of [PFML3.tag, BOS_TOKEN]) {
-    const index = output.indexOf(marker);
-    if (index !== -1) output = output.slice(0, index);
+  for (let guard = 0; guard < STOP_MARKERS.length + 1; guard += 1) {
+    const start = output.trimStart();
+    const marker = STOP_MARKERS.find((token) => start.startsWith(token));
+    if (!marker) return output;
+    output = start.slice(marker.length);
   }
-  return output.trim();
+  return output;
+}
+
+function cutAtStop(value: string): { text: string; stopped: boolean } {
+  let end = value.length;
+  for (const marker of STOP_MARKERS) {
+    const index = value.indexOf(marker);
+    if (index !== -1 && index < end) end = index;
+  }
+  return { text: value.slice(0, end), stopped: end < value.length };
+}
+
+export function cleanModelOutput(value: string): string {
+  const kept: string[] = [];
+  for (const line of value.split('\n')) {
+    const { text, stopped } = cutAtStop(withoutLeadingStop(line));
+    kept.push(text);
+    if (stopped) break;
+  }
+  return kept.join('\n').trim();
 }

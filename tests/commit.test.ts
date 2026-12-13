@@ -21,6 +21,12 @@ describe('stream commit', () => {
     expect(commitPiece('Hello', '안녕하세요 끝', '안녕하세요')).toBe('안녕하세요 끝');
     expect(commitPiece('Hello', '짧은', '더 긴 최종 번역입니다')).toBe('더 긴 최종 번역입니다');
   });
+
+  it('does not paint a stop token that the cleaned final already removed', () => {
+    expect(commitPiece('Hello', '<|plamo:tag|>안녕하세요', '안녕하세요')).toBe('안녕하세요');
+    expect(commitPiece('Hello', '안녕하세요<|plamo:tag|>', '안녕하세요')).toBe('안녕하세요');
+    expect(commitPiece('Hello', '<|plamo:tag|>안녕하세요', '')).toBe('안녕하세요');
+  });
 });
 
 describe('line breaks between pieces', () => {
