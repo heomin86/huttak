@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8" />
+    <title>Translate bar chrome</title>
+    <style>
+      body {
+        margin: 0;
+        font: 16px/1.5 sans-serif;
+      }
+      #site-header {
+        position: fixed;
+        top: 0;
+        left: 0;
+        right: 0;
+        height: 53px;
+        z-index: 20;
+        background: #ffffff;
+        border-bottom: 1px solid #c5d0dc;
+        display: flex;
+        align-items: center;
+        padding: 0 16px;
+      }
+      #sticky-strip {
+        position: sticky;
+        top: 0;
+        z-index: 10;
+        height: 40px;
+        background: #eef2f6;
+        border-bottom: 1px solid #c5d0dc;
+        display: flex;
+        align-items: center;
+        padding: 0 16px;
+      }
+      main {
+        padding: 24px 16px 80vh;
+      }
+    </style>
+  </head>
+  <body>
+    <header id="site-header" role="banner">Site menu</header>
+    <div id="sticky-strip">Column tabs</div>
+    <main>
+      <article>
+        <h1>朝のニュース</h1>
+        <p id="lead">今日はよく晴れています。</p>
+        <p>詳細はドキュメントにあります。</p>
+      </article>
+    </main>
+  </body>
+</html>
