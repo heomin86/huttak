@@ -27,7 +27,7 @@
     "wllama:check": "node scripts/wllama/build.ts --check",
     "verify:wllama": "node scripts/verify-wllama.mjs",
     "postinstall": "wxt prepare",
-    "lint": "eslint .",
+    "lint": "eslint . --max-warnings 0",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "typecheck": "node scripts/sync-licenses.mjs && wxt prepare && svelte-check --tsconfig ./tsconfig.json --threshold error",
